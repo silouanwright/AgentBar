@@ -78,6 +78,7 @@ struct MultiHarnessCoreHarness {
         try await testZCodeDatabase(root)
         try testMenuBarQuota(root)
         try testLocalization(root)
+        try await testRemoteSSHStats(root)
         #if COORDINATOR_TESTING
         testZCodeRouteObservation()
         #endif
@@ -1456,5 +1457,64 @@ extension MultiHarnessCoreHarness {
             precondition(api.evidenceLabel == "Recent")
         }
         precondition(AppLocalization.preference == .zh)
+    }
+
+    static func testRemoteSSHStats(_ root: URL) async throws {
+        let dir = root.appendingPathComponent("remote-ssh")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let sshWindows = dir.appendingPathComponent("ssh_windows.json")
+        try write(["version": 1, "windows": [
+            ["host": "omarchy"],
+            ["host": "-oProxyCommand=bad"],
+            ["host": "bad host"],
+            ["host": "omarchy"]
+        ]], to: sshWindows)
+        let hosts = RemoteSSHStatsStore.discoverHosts(configured: ["buildbox", "omarchy", ""], sshWindowsURL: sshWindows)
+        precondition(hosts == ["omarchy", "buildbox"])
+
+        let now = Date()
+        let todayKey = dayKey(for: now)
+        let yesterdayKey = Calendar.current.date(byAdding: .day, value: -1, to: now).map { dayKey(for: $0) }!
+        let store = RemoteSSHStatsStore(sshWindowsURL: sshWindows, cacheDirectory: dir) { host in
+            if host == "omarchy" {
+                return RemoteHostStats(
+                    host: host,
+                    updatedAt: Int(now.timeIntervalSince1970),
+                    antigravity: RemoteHarnessStats(daily: [todayKey: 5_000_000, yesterdayKey: 2_000_000], total: 9_000_000),
+                    claude: RemoteHarnessStats(daily: [todayKey: 100_000], dailyMessages: [todayKey: 7], total: 400_000),
+                    codex: RemoteHarnessStats(daily: [yesterdayKey: 300_000], total: 1_200_000)
+                )
+            }
+            return nil
+        }
+        let first = await store.refresh(configuredHosts: ["buildbox"], force: true)
+        let agyDelta = first.delta(for: .antigravity, at: now)
+        precondition(agyDelta.todayTokens == 5_000_000 && agyDelta.yesterdayTokens == 2_000_000 && agyDelta.cumulativeTokens == 9_000_000)
+
+        var agy = AntigravityUsageSnapshot()
+        agy.todayTokens = 300_000
+        agy.cumulativeTokens = 54_000_000
+        agy.statsReady = true
+        let mergedAgy = agy.mergingRemoteStats(agyDelta)
+        precondition(mergedAgy.todayTokens == 5_300_000 && mergedAgy.cumulativeTokens == 63_000_000)
+        precondition(agy.todayTokens == 300_000)
+
+        var claude = ClaudeUsageSnapshot()
+        claude.todayTokens = 50_000
+        claude.todayMessages = 3
+        claude.cumulativeTokens = 100_000
+        let mergedClaude = claude.mergingRemoteStats(first.delta(for: .claude, at: now))
+        precondition(mergedClaude.todayTokens == 150_000 && mergedClaude.todayMessages == 10 && mergedClaude.cumulativeTokens == 500_000)
+
+        let offlineStore = RemoteSSHStatsStore(sshWindowsURL: sshWindows, cacheDirectory: dir) { _ in nil }
+        let offline = await offlineStore.refresh(configuredHosts: [], force: true)
+        precondition(offline.delta(for: .antigravity, at: now).todayTokens == 5_000_000)
+
+        let cfgURL = dir.appendingPathComponent("config.json")
+        var cfg = HarnessConfig.load(from: cfgURL, environment: [:])
+        precondition(cfg.includeRemoteSSH && cfg.remoteHosts.isEmpty)
+        cfg.includeRemoteSSH = false
+        try cfg.save(to: cfgURL)
+        precondition(!HarnessConfig.load(from: cfgURL, environment: [:]).includeRemoteSSH)
     }
 }

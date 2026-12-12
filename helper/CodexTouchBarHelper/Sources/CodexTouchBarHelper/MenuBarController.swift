@@ -16,6 +16,8 @@ struct MenuBarStatus: Equatable {
     let showMenuBarQuota: Bool
     let menuBarQuotaMode: MenuBarQuotaMode
     let language: AppLanguage
+    let includeRemoteSSH: Bool
+    let remoteHostCount: Int
 
     init(
         activeFrontmost: HarnessID?,
@@ -25,7 +27,9 @@ struct MenuBarStatus: Equatable {
         harnessHealth: [HarnessID: MenuBarHarnessEntry],
         showMenuBarQuota: Bool = true,
         menuBarQuotaMode: MenuBarQuotaMode = .remaining,
-        language: AppLanguage = .auto
+        language: AppLanguage = .auto,
+        includeRemoteSSH: Bool = true,
+        remoteHostCount: Int = 0
     ) {
         self.activeFrontmost = activeFrontmost
         self.lockedHarness = lockedHarness
@@ -35,6 +39,8 @@ struct MenuBarStatus: Equatable {
         self.showMenuBarQuota = showMenuBarQuota
         self.menuBarQuotaMode = menuBarQuotaMode
         self.language = language
+        self.includeRemoteSSH = includeRemoteSSH
+        self.remoteHostCount = remoteHostCount
     }
 }
 
@@ -48,6 +54,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     private let onToggleMenuBarQuota: (Bool) -> Void
     private let onSelectMenuBarQuotaMode: (MenuBarQuotaMode) -> Void
     private let onSelectLanguage: (AppLanguage) -> Void
+    private let onToggleRemoteSSH: (Bool) -> Void
 
     private var statusItem: NSStatusItem?
     private let menu = NSMenu()
@@ -68,7 +75,8 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         onQuit: @escaping () -> Void,
         onToggleMenuBarQuota: @escaping (Bool) -> Void = { _ in },
         onSelectMenuBarQuotaMode: @escaping (MenuBarQuotaMode) -> Void = { _ in },
-        onSelectLanguage: @escaping (AppLanguage) -> Void = { _ in }
+        onSelectLanguage: @escaping (AppLanguage) -> Void = { _ in },
+        onToggleRemoteSSH: @escaping (Bool) -> Void = { _ in }
     ) {
         self.onSelectLock = onSelectLock
         self.onRefreshNow = onRefreshNow
@@ -78,6 +86,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         self.onToggleMenuBarQuota = onToggleMenuBarQuota
         self.onSelectMenuBarQuotaMode = onSelectMenuBarQuotaMode
         self.onSelectLanguage = onSelectLanguage
+        self.onToggleRemoteSSH = onToggleRemoteSSH
         super.init()
         menu.autoenablesItems = false
         menu.delegate = self
@@ -278,6 +287,25 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         languageItem.submenu = languageMenu
         menu.addItem(languageItem)
 
+        let remoteTitle: String
+        if currentStatus.remoteHostCount > 0 {
+            let count = currentStatus.remoteHostCount
+            remoteTitle = AppLocalization.text(
+                zh: "合并远程 SSH 用量（\(count) 台主机）",
+                en: "Include Remote SSH Usage (\(count) \(count == 1 ? "host" : "hosts"))"
+            )
+        } else {
+            remoteTitle = AppLocalization.text(zh: "合并远程 SSH 用量", en: "Include Remote SSH Usage")
+        }
+        let remoteSSHItem = NSMenuItem(
+            title: remoteTitle,
+            action: #selector(toggleRemoteSSH),
+            keyEquivalent: ""
+        )
+        remoteSSHItem.target = self
+        remoteSSHItem.state = currentStatus.includeRemoteSSH ? .on : .off
+        menu.addItem(remoteSSHItem)
+
         menu.addItem(.separator())
 
         // 4. Actions & System Diagnostics
@@ -335,6 +363,10 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         guard let raw = sender.representedObject as? String,
               let language = AppLanguage(rawValue: raw) else { return }
         onSelectLanguage(language)
+    }
+
+    @objc private func toggleRemoteSSH() {
+        onToggleRemoteSSH(!currentStatus.includeRemoteSSH)
     }
 
     @objc private func triggerRefreshNow() {

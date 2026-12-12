@@ -118,6 +118,7 @@ final class HarnessCoordinator {
     private let openCodeStore = OpenCodeUsageStore()
     private let claudeStore = ClaudeUsageStore()
     private let antigravityStore: AntigravityUsageStore
+    private let remoteSSHStore = RemoteSSHStatsStore()
     private let antigravityLogRoot: URL
     private let codexLogRoot: URL
     private let home = FileManager.default.homeDirectoryForCurrentUser
@@ -173,6 +174,9 @@ final class HarnessCoordinator {
     private var claudeSnapshot: ClaudeUsageSnapshot?
     private var antigravitySnapshot = AntigravityUsageSnapshot()
     private var antigravityPreload: Task<Void, Never>?
+    private var remoteSSHSnapshot = RemoteSSHStatsSnapshot()
+    private var remoteSSHTask: Task<Void, Never>?
+    private var remoteSSHTimer: Timer?
 
     init(config: HarnessConfig, configuration: UsageStoreConfiguration,
          touchBarController: TouchBarController, menuBarController: MenuBarController) {
@@ -208,6 +212,9 @@ final class HarnessCoordinator {
             }
         }
         frontmostMonitor.start()
+        if config.includeRemoteSSH {
+            startRemoteSSHMonitoring()
+        }
     }
 
     @discardableResult
@@ -215,6 +222,7 @@ final class HarnessCoordinator {
         frontmostMonitor.stop()
         antigravityPreload?.cancel()
         antigravityPreload = nil
+        stopRemoteSSHMonitoring()
         stopObservingZCode()
         isObservingZCode = false
         stopRefresh()
@@ -243,6 +251,9 @@ final class HarnessCoordinator {
             refreshLocal(rescan: true)
             refreshRemote(RemoteRequest(force: true))
         }
+        if config.includeRemoteSSH {
+            refreshRemoteSSH(force: true)
+        }
     }
 
     public func setShowMenuBarQuota(_ show: Bool) {
@@ -268,6 +279,76 @@ final class HarnessCoordinator {
             updateMenuBar()
         } catch {
             NSLog("AgentBar could not save language preference")
+        }
+    }
+
+    public func setIncludeRemoteSSH(_ include: Bool) {
+        var next = config
+        next.includeRemoteSSH = include
+        do {
+            try next.save()
+            config = next
+            if include {
+                startRemoteSSHMonitoring()
+            } else {
+                stopRemoteSSHMonitoring()
+            }
+            render()
+            updateMenuBar()
+        } catch {
+            NSLog("AgentBar could not save remote SSH preference")
+        }
+    }
+
+    private func startRemoteSSHMonitoring() {
+        Task { [weak self] in
+            guard let self else { return }
+            let cached = await self.remoteSSHStore.cachedSnapshot()
+            guard !Task.isCancelled, self.config.includeRemoteSSH else { return }
+            if self.remoteSSHSnapshot != cached {
+                self.remoteSSHSnapshot = cached
+                self.render()
+            }
+            self.refreshRemoteSSH(force: true)
+        }
+        if remoteSSHTimer == nil {
+            let timer = Timer(timeInterval: 60, repeats: true) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.refreshRemoteSSH(force: false)
+                }
+            }
+            timer.tolerance = 5
+            RunLoop.main.add(timer, forMode: .common)
+            remoteSSHTimer = timer
+        }
+    }
+
+    private func stopRemoteSSHMonitoring() {
+        remoteSSHTask?.cancel()
+        remoteSSHTask = nil
+        remoteSSHTimer?.invalidate()
+        remoteSSHTimer = nil
+    }
+
+    private func refreshRemoteSSH(force: Bool) {
+        guard config.includeRemoteSSH else { return }
+        if force {
+            remoteSSHTask?.cancel()
+            remoteSSHTask = nil
+        }
+        guard remoteSSHTask == nil else { return }
+        let hosts = config.remoteHosts
+        remoteSSHTask = Task { [weak self] in
+            guard let self else { return }
+            let updated = await self.remoteSSHStore.refresh(configuredHosts: hosts, force: force)
+            self.remoteSSHTask = nil
+            guard !Task.isCancelled, self.config.includeRemoteSSH else { return }
+            if self.remoteSSHSnapshot != updated {
+                self.remoteSSHSnapshot = updated
+                self.render()
+            } else {
+                self.updateMenuBar()
+            }
         }
     }
 
@@ -868,9 +949,18 @@ final class HarnessCoordinator {
             zcode?.statsReady = local.statsReady
             zcode?.errors["stats"] = local.errors["stats"]
         }
-        let pools = SubscriptionPoolSnapshots(codex: codex, zcode: zcode, dsh: dshSnapshot,
-                                              opencode: openCodeSnapshot, claude: claudeSnapshot,
-                                              antigravity: antigravitySnapshot)
+        let codexForRender = config.includeRemoteSSH
+            ? codex?.mergingRemoteStats(remoteSSHSnapshot.delta(for: .codex, at: now))
+            : codex
+        let claudeForRender = config.includeRemoteSSH
+            ? claudeSnapshot?.mergingRemoteStats(remoteSSHSnapshot.delta(for: .claude, at: now))
+            : claudeSnapshot
+        let antigravityForRender = config.includeRemoteSSH
+            ? antigravitySnapshot.mergingRemoteStats(remoteSSHSnapshot.delta(for: .antigravity, at: now))
+            : antigravitySnapshot
+        let pools = SubscriptionPoolSnapshots(codex: codexForRender, zcode: zcode, dsh: dshSnapshot,
+                                              opencode: openCodeSnapshot, claude: claudeForRender,
+                                              antigravity: antigravityForRender)
         let next = SubscriptionPanelComposer.compose(harness: harness, signal: activeSignal, pools: pools,
                                                      codexHealthOverride: health, codexStatusOverride: status,
                                                      now: Int(now.timeIntervalSince1970))
@@ -900,11 +990,14 @@ final class HarnessCoordinator {
                 updatedAt: panel?.updatedAt
             ))
         })
+        let discoveredRemotes = RemoteSSHStatsStore.discoverHosts(configured: config.remoteHosts).count
         menuBarController.update(status: MenuBarStatus(
             activeFrontmost: activeFrontmost.harnessID, lockedHarness: lockedHarness,
             displayedModel: displayedModel, accessibilityTrusted: AXIsProcessTrusted(), harnessHealth: entries,
             showMenuBarQuota: config.showMenuBarQuota, menuBarQuotaMode: config.menuBarQuotaMode,
-            language: config.language
+            language: config.language,
+            includeRemoteSSH: config.includeRemoteSSH,
+            remoteHostCount: discoveredRemotes
         ))
     }
 }

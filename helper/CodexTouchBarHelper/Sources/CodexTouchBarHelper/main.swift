@@ -200,23 +200,47 @@ if arguments.contains("--opencode-once-json") {
     exit(0)
 }
 
+if arguments.contains("--remote-ssh-once-json") {
+    let config = HarnessConfig.load()
+    try await withDiagnosticCache(["remote-stats-cache.json"], from: diagnosticsCache) { cache in
+        let store = RemoteSSHStatsStore(cacheDirectory: cache)
+        let snapshot = arguments.contains("--no-remote")
+            ? await store.cachedSnapshot()
+            : await store.refresh(configuredHosts: config.remoteHosts, force: true)
+        try printDiagnostic(snapshot)
+    }
+    exit(0)
+}
+
 if arguments.contains("--claude-once-json") {
-    try await withDiagnosticCache(["claude-stats-cache.json"], from: diagnosticsCache) { cache in
+    let config = HarnessConfig.load()
+    try await withDiagnosticCache(["claude-stats-cache.json", "remote-stats-cache.json"], from: diagnosticsCache) { cache in
         let store = ClaudeUsageStore(cacheDirectory: cache)
-        try printDiagnostic(await claudeDiagnostic(store: store, maxPasses: 64))
+        var snapshot = await claudeDiagnostic(store: store, maxPasses: 64)
+        if config.includeRemoteSSH {
+            let remote = await RemoteSSHStatsStore(cacheDirectory: cache).cachedSnapshot()
+            snapshot = snapshot.mergingRemoteStats(remote.delta(for: .claude))
+        }
+        try printDiagnostic(snapshot)
     }
     exit(0)
 }
 
 if arguments.contains("--antigravity-once-json") {
-    try await withDiagnosticCache(["antigravity-stats-cache.json"], from: diagnosticsCache) { cache in
+    let config = HarnessConfig.load()
+    try await withDiagnosticCache(["antigravity-stats-cache.json", "remote-stats-cache.json"], from: diagnosticsCache) { cache in
         let store = AntigravityUsageStore(cacheDirectory: cache)
         _ = await store.refreshLocal()
         for _ in 1..<64 {
             guard await store.hasPendingWork else { break }
             _ = await store.refreshLocal()
         }
-        try printDiagnostic(await store.refreshNativeQuotas())
+        var snapshot = await store.refreshNativeQuotas()
+        if config.includeRemoteSSH {
+            let remote = await RemoteSSHStatsStore(cacheDirectory: cache).cachedSnapshot()
+            snapshot = snapshot.mergingRemoteStats(remote.delta(for: .antigravity))
+        }
+        try printDiagnostic(snapshot)
     }
     exit(0)
 }

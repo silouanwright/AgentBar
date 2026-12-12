@@ -723,13 +723,15 @@ struct TouchBarUIHarness {
         precondition(selectedLocks.isEmpty)
 
         var selectedLanguages: [AppLanguage] = []
+        var toggledRemoteSSH: [Bool] = []
         let enMenuBar = MenuBarController(
             onSelectLock: { _ in },
             onRefreshNow: {},
             onOpenAccessibilitySettings: {},
             onOpenLogsFolder: {},
             onQuit: {},
-            onSelectLanguage: { selectedLanguages.append($0) }
+            onSelectLanguage: { selectedLanguages.append($0) },
+            onToggleRemoteSSH: { toggledRemoteSSH.append($0) }
         )
         AppLocalization.withLanguage(.en) {
             let enAgyModel = antigravitySnap.toPanelModel(now: now)
@@ -740,7 +742,9 @@ struct TouchBarUIHarness {
                 displayedModel: enAgyModel,
                 accessibilityTrusted: true,
                 harnessHealth: [.antigravity: MenuBarHarnessEntry(health: .live, detail: nil, updatedAt: now)],
-                language: .en
+                language: .en,
+                includeRemoteSSH: true,
+                remoteHostCount: 1
             ))
             precondition(enMenuBar.statusHeaderTitle == "Locked: Antigravity (Active: Claude)",
                          "expected English locked header, got \(String(describing: enMenuBar.statusHeaderTitle))")
@@ -753,6 +757,12 @@ struct TouchBarUIHarness {
                 target.perform(action, with: zhLang)
             }
             precondition(selectedLanguages == [.zh])
+            let remoteItem = enMenuBar.menuItems.first(where: { $0.title == "Include Remote SSH Usage (1 host)" })
+            precondition(remoteItem?.state == .on)
+            if let action = remoteItem?.action, let target = remoteItem?.target as? NSObject {
+                target.perform(action, with: remoteItem)
+            }
+            precondition(toggledRemoteSSH == [false])
         }
 
         print("Native AppKit multi-harness rendering & MenuBar smoke: PASS (16 @2x PNGs written to \(directory.path))")
