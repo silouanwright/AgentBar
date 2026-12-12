@@ -12,6 +12,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if let bundleID = Bundle.main.bundleIdentifier {
+            let myPID = ProcessInfo.processInfo.processIdentifier
+            let others = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+                .filter { $0.processIdentifier != myPID && !$0.isTerminated }
+            if !others.isEmpty {
+                NSLog("AgentBar: another instance is already running; exiting duplicate.")
+                NSApp.terminate(nil)
+                return
+            }
+        }
         UserDefaults.standard.set(false, forKey: "DFRSystemModalShowsCloseBox")
         let menuBarController = MenuBarController(
             onSelectLock: { [weak self] in self?.coordinator?.selectLock($0) },

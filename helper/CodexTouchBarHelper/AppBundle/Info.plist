@@ -10,8 +10,10 @@
   <string>com.local.codex-touchbar-helper</string>
   <key>CFBundleInfoDictionaryVersion</key>
   <string>6.0</string>
+  <key>CFBundleDisplayName</key>
+  <string>AgentBar</string>
   <key>CFBundleName</key>
-  <string>CodexTouchBarHelper</string>
+  <string>AgentBar</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>

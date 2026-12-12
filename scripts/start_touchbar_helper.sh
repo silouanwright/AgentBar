@@ -21,6 +21,16 @@ MSG
   exit 1
 fi
 
+wait_for_helper() {
+  for _ in {1..20}; do
+    if /usr/bin/pgrep -fx "${EXECUTABLE}" >/dev/null 2>&1; then
+      return 0
+    fi
+    /bin/sleep 0.1
+  done
+  return 1
+}
+
 if [[ -f "${LAUNCH_AGENT}" ]]; then
   /bin/launchctl enable "${SERVICE}" >/dev/null 2>&1 || true
   if /bin/launchctl print "${SERVICE}" >/dev/null 2>&1; then
@@ -31,7 +41,7 @@ if [[ -f "${LAUNCH_AGENT}" ]]; then
   fi
 fi
 
-if ! /usr/bin/pgrep -fx "${EXECUTABLE}" >/dev/null 2>&1; then
+if ! wait_for_helper; then
   /usr/bin/open -gja "${APP_DIR}" >/dev/null 2>&1 || "${EXECUTABLE}" >/dev/null 2>&1 &
 fi
 
