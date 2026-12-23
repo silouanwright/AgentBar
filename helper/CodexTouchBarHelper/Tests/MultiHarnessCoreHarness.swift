@@ -79,6 +79,7 @@ struct MultiHarnessCoreHarness {
         try testMenuBarQuota(root)
         try testLocalization(root)
         try await testRemoteSSHStats(root)
+        testPaceAndAlerts()
         #if COORDINATOR_TESTING
         testZCodeRouteObservation()
         #endif
@@ -684,10 +685,10 @@ struct MultiHarnessCoreHarness {
         _ = await reopened.refreshLocal()
         let local = await reopened.refreshLocal()
         precondition(local.statsReady && local.todayTokens == 19 && local.yesterdayTokens == 15)
-        precondition(local.cumulativeTokens == 34 && local.latestModel == "gemini-current")
+        precondition(local.cumulativeTokens == 34 && local.latestModel == "gemini-current" && local.latestContextTokens == 15)
         let panel = local.toPanelModel(now: seconds)
         precondition(panel.harness == .antigravity && panel.title == "AGY" && panel.accent == .antigravityIndigo)
-        precondition(panel.health == .live && panel.details.map(\.title) == ["Gem 5h", "Gem 周", "3P 5h", "3P 周", "最近模型"])
+        precondition(panel.health == .live && panel.details.map(\.title) == ["3P 5h", "3P 周", "节奏", "上下文", "最近模型"])
         precondition(local.toPanelModel(now: seconds + 1200).health == .live)
         let stale = local.toPanelModel(now: seconds + 1201)
         precondition(stale.health == .stale && stale.statusMessage == "配额缓存较旧（请确认 Cockpit Tools 运行中）")
@@ -1574,5 +1575,57 @@ extension MultiHarnessCoreHarness {
         cfg.includeRemoteSSH = false
         try cfg.save(to: cfgURL)
         precondition(!HarnessConfig.load(from: cfgURL, environment: [:]).includeRemoteSSH)
+    }
+
+    static func testPaceAndAlerts() {
+        let now = 1_800_000_000
+        precondition(UsageFormatting.durationShort(45) == "<1m")
+        precondition(UsageFormatting.durationShort(900) == "15m")
+        precondition(UsageFormatting.durationShort(3 * 3_600 + 300) == "3h05m")
+        precondition(UsageFormatting.durationShort(2 * 86_400 + 4 * 3_600) == "2d 4h")
+        precondition(UsageFormatting.countdownLabel(now + 3 * 3_600 + 300, now: now) == "3h05m")
+
+        // Halfway through a 5h window: expected remaining = 50%. Used 25% -> remaining 75% -> +25% reserve.
+        let healthy = UsageFormatting.quotaPace(usedPercent: 25, resetsAt: now + 9_000, windowSeconds: 18_000, now: now)!
+        precondition(abs(healthy.expectedRemainingPercent - 50) < 0.01)
+        precondition(abs(healthy.deltaPercent - 25) < 0.01)
+        precondition(healthy.estimatedRunOutSeconds == nil)
+
+        // 1 hour into 5h window (4h left, expected remaining 80%), used 60% -> remaining 40% -> -40% deficit, out in 40m (2400s).
+        let hot = UsageFormatting.quotaPace(usedPercent: 60, resetsAt: now + 14_400, windowSeconds: 18_000, now: now)!
+        precondition(abs(hot.deltaPercent - (-40)) < 0.01)
+        precondition(hot.estimatedRunOutSeconds == 2_400)
+
+        var detector = QuotaAlertDetector()
+        func claudeModel(fiveUsed: Double, fiveReset: Int, weekUsed: Double, weekReset: Int) -> TouchBarPanelModel {
+            TouchBarPanelModel(
+                harness: .claude, title: "Claude", accent: .claudeTerracotta,
+                row1: .quotaBar(label: "5h", usedPercent: fiveUsed, resetsAt: fiveReset),
+                row2: .quotaBar(label: "1w", usedPercent: weekUsed, resetsAt: weekReset),
+                summaryRow1: "Today 1M", summaryRow2: "Total 2M",
+                detailSummary1: "Today 1M", detailSummary2: "Total 2M", health: .live
+            )
+        }
+        // Baseline observation must not fire notifications even if already >= 90%
+        precondition(detector.observe(model: claudeModel(fiveUsed: 60, fiveReset: now + 3_600, weekUsed: 95, weekReset: now + 86_400), now: now).isEmpty)
+        // Crossing 90% on 5h emits lowQuota once
+        let lowEvents = detector.observe(model: claudeModel(fiveUsed: 92, fiveReset: now + 3_500, weekUsed: 96, weekReset: now + 86_400), now: now + 100)
+        precondition(lowEvents.count == 1)
+        if case .lowQuota(.claude, "Claude", "5h", let rem, _) = lowEvents[0] {
+            precondition(abs(rem - 8) < 0.01)
+        } else {
+            preconditionFailure("expected lowQuota event for Claude 5h")
+        }
+        // Repeated observation in same cycle does not re-fire
+        precondition(detector.observe(model: claudeModel(fiveUsed: 95, fiveReset: now + 3_400, weekUsed: 97, weekReset: now + 86_400), now: now + 200).isEmpty)
+        // Resetting 5h to new cycle fires resetReady once
+        let resetEvents = detector.observe(model: claudeModel(fiveUsed: 0, fiveReset: now + 21_600, weekUsed: 97, weekReset: now + 86_400), now: now + 3_650)
+        precondition(resetEvents.count == 1)
+        if case .resetReady(.claude, "Claude", "5h", let rem) = resetEvents[0] {
+            precondition(abs(rem - 100) < 0.01)
+        } else {
+            preconditionFailure("expected resetReady event for Claude 5h")
+        }
+        precondition(detector.observe(model: claudeModel(fiveUsed: 2, fiveReset: now + 21_600, weekUsed: 97, weekReset: now + 86_400), now: now + 3_700).isEmpty)
     }
 }

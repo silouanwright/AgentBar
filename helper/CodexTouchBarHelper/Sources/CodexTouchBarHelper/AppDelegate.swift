@@ -32,7 +32,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             onToggleMenuBarQuota: { [weak self] in self?.coordinator?.setShowMenuBarQuota($0) },
             onSelectMenuBarQuotaMode: { [weak self] in self?.coordinator?.setMenuBarQuotaMode($0) },
             onSelectLanguage: { [weak self] in self?.coordinator?.setLanguage($0) },
-            onToggleRemoteSSH: { [weak self] in self?.coordinator?.setIncludeRemoteSSH($0) }
+            onToggleRemoteSSH: { [weak self] in self?.coordinator?.setIncludeRemoteSSH($0) },
+            onToggleNotifyOnQuotaReset: { [weak self] in self?.coordinator?.setNotifyOnQuotaReset($0) }
         )
         let config = HarnessConfig.load()
         AppLocalization.setPreference(config.language)

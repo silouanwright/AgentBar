@@ -213,7 +213,9 @@ struct TouchBarUIHarness {
         precondition(antigravityModel.title == "AGY")
         precondition(antigravityModel.accent == .antigravityIndigo)
         precondition(antigravityModel.health == .live)
-        precondition(antigravityModel.details.map(\.title) == ["Gem 5h", "Gem 周", "3P 5h", "3P 周", "最近模型"])
+        precondition(antigravityModel.details.count == 5)
+        precondition(antigravityModel.details[0].title == "3P 5h" && antigravityModel.details[1].title == "3P 周")
+        precondition(antigravityModel.details.last?.title == "最近模型")
 
         var maxAntigravity = antigravitySnap
         maxAntigravity.todayTokens = Int.max
@@ -502,6 +504,41 @@ struct TouchBarUIHarness {
         unified.setDetailsExpanded(false)
         precondition(!unified.showsDetails)
 
+        // 5.7 3-state tap cycle (compact -> switchboard -> telemetry -> compact) + interactive refresh button
+        let switchboardEntries: [SwitchboardEntry] = [
+            effortDetailModel.switchboardEntry(isActive: false, now: now),
+            claudeOfficialModel.switchboardEntry(isActive: true, now: now),
+            codexModel.switchboardEntry(isActive: false, now: now)
+        ]
+        let claudeWithSwitchboard = claudeOfficialModel.withSwitchboard(switchboardEntries)
+        var modeEvents: [TouchBarDisplayMode] = []
+        var refreshClicks = 0
+        unified.onDisplayModeChange = { modeEvents.append($0) }
+        unified.onRefresh = { refreshClicks += 1 }
+        unified.model = claudeWithSwitchboard
+        precondition(unified.displayMode == .compact)
+        (unified.subviews.first as? NSButton)?.performClick(nil)
+        precondition(unified.displayMode == .switchboard && unified.showsDetails)
+        let switchboardRep = try renderRetina(unified, to: directory.appendingPathComponent("17-switchboard.png"))
+        precondition(switchboardRep.pixelsWide == 1440 && switchboardRep.pixelsHigh == 60)
+        // Clicking the refresh button triggers onRefresh without changing mode
+        if let refreshBtn = unified.subviews.dropFirst().first as? NSButton {
+            precondition(!refreshBtn.isHidden && refreshBtn.isEnabled)
+            refreshBtn.performClick(nil)
+        } else {
+            preconditionFailure("expected interactive refresh button in switchboard mode")
+        }
+        precondition(refreshClicks == 1 && unified.displayMode == .switchboard)
+        (unified.subviews.first as? NSButton)?.performClick(nil)
+        precondition(unified.displayMode == .telemetry && unified.showsDetails)
+        let telemetryRep = try renderRetina(unified, to: directory.appendingPathComponent("18-claude-telemetry.png"))
+        precondition(telemetryRep.pixelsWide == 1440 && telemetryRep.pixelsHigh == 60)
+        (unified.subviews.first as? NSButton)?.performClick(nil)
+        precondition(unified.displayMode == .compact && !unified.showsDetails)
+        precondition(modeEvents == [.switchboard, .telemetry, .compact])
+        unified.onDisplayModeChange = nil
+        unified.onRefresh = nil
+
         // 6. TouchBarController unified v0.4.0 API cycle check across all 6 harnesses
         var controllerToggles: [Bool] = []
         controller.onToggleDetails = { controllerToggles.append($0) }
@@ -724,6 +761,7 @@ struct TouchBarUIHarness {
 
         var selectedLanguages: [AppLanguage] = []
         var toggledRemoteSSH: [Bool] = []
+        var toggledNotify: [Bool] = []
         let enMenuBar = MenuBarController(
             onSelectLock: { _ in },
             onRefreshNow: {},
@@ -731,11 +769,12 @@ struct TouchBarUIHarness {
             onOpenLogsFolder: {},
             onQuit: {},
             onSelectLanguage: { selectedLanguages.append($0) },
-            onToggleRemoteSSH: { toggledRemoteSSH.append($0) }
+            onToggleRemoteSSH: { toggledRemoteSSH.append($0) },
+            onToggleNotifyOnQuotaReset: { toggledNotify.append($0) }
         )
         AppLocalization.withLanguage(.en) {
             let enAgyModel = antigravitySnap.toPanelModel(now: now)
-            precondition(enAgyModel.details.map(\.title) == ["Gem 5h", "Gem 1w", "3P 5h", "3P 1w", "Model"])
+            precondition(enAgyModel.details.map(\.title) == ["3P 5h", "3P 1w", "Pace", "Yesterday", "Model"])
             enMenuBar.update(status: MenuBarStatus(
                 activeFrontmost: .claude,
                 lockedHarness: .antigravity,
@@ -763,6 +802,12 @@ struct TouchBarUIHarness {
                 target.perform(action, with: remoteItem)
             }
             precondition(toggledRemoteSSH == [false])
+            let notifyItem = enMenuBar.menuItems.first(where: { $0.title == "Quota Reset & Low Alerts" })
+            precondition(notifyItem?.state == .on)
+            if let action = notifyItem?.action, let target = notifyItem?.target as? NSObject {
+                target.perform(action, with: notifyItem)
+            }
+            precondition(toggledNotify == [false])
 
             enMenuBar.update(status: MenuBarStatus(
                 activeFrontmost: .antigravity,

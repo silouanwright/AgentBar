@@ -19,6 +19,7 @@ struct MenuBarStatus: Equatable {
     let includeRemoteSSH: Bool
     let remoteHostCount: Int
     let enabledHarnesses: [HarnessID]
+    let notifyOnQuotaReset: Bool
 
     init(
         activeFrontmost: HarnessID?,
@@ -31,7 +32,8 @@ struct MenuBarStatus: Equatable {
         language: AppLanguage = .auto,
         includeRemoteSSH: Bool = true,
         remoteHostCount: Int = 0,
-        enabledHarnesses: [HarnessID] = HarnessID.allCases
+        enabledHarnesses: [HarnessID] = HarnessID.allCases,
+        notifyOnQuotaReset: Bool = true
     ) {
         self.activeFrontmost = activeFrontmost
         self.lockedHarness = lockedHarness
@@ -44,6 +46,7 @@ struct MenuBarStatus: Equatable {
         self.includeRemoteSSH = includeRemoteSSH
         self.remoteHostCount = remoteHostCount
         self.enabledHarnesses = enabledHarnesses
+        self.notifyOnQuotaReset = notifyOnQuotaReset
     }
 }
 
@@ -58,6 +61,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     private let onSelectMenuBarQuotaMode: (MenuBarQuotaMode) -> Void
     private let onSelectLanguage: (AppLanguage) -> Void
     private let onToggleRemoteSSH: (Bool) -> Void
+    private let onToggleNotifyOnQuotaReset: (Bool) -> Void
 
     private var statusItem: NSStatusItem?
     private let menu = NSMenu()
@@ -79,7 +83,8 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         onToggleMenuBarQuota: @escaping (Bool) -> Void = { _ in },
         onSelectMenuBarQuotaMode: @escaping (MenuBarQuotaMode) -> Void = { _ in },
         onSelectLanguage: @escaping (AppLanguage) -> Void = { _ in },
-        onToggleRemoteSSH: @escaping (Bool) -> Void = { _ in }
+        onToggleRemoteSSH: @escaping (Bool) -> Void = { _ in },
+        onToggleNotifyOnQuotaReset: @escaping (Bool) -> Void = { _ in }
     ) {
         self.onSelectLock = onSelectLock
         self.onRefreshNow = onRefreshNow
@@ -90,6 +95,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         self.onSelectMenuBarQuotaMode = onSelectMenuBarQuotaMode
         self.onSelectLanguage = onSelectLanguage
         self.onToggleRemoteSSH = onToggleRemoteSSH
+        self.onToggleNotifyOnQuotaReset = onToggleNotifyOnQuotaReset
         super.init()
         menu.autoenablesItems = false
         menu.delegate = self
@@ -310,6 +316,15 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         remoteSSHItem.state = currentStatus.includeRemoteSSH ? .on : .off
         menu.addItem(remoteSSHItem)
 
+        let notifyItem = NSMenuItem(
+            title: AppLocalization.text(zh: "配额重置与低额度提醒", en: "Quota Reset & Low Alerts"),
+            action: #selector(toggleNotifyOnQuotaReset),
+            keyEquivalent: ""
+        )
+        notifyItem.target = self
+        notifyItem.state = currentStatus.notifyOnQuotaReset ? .on : .off
+        menu.addItem(notifyItem)
+
         menu.addItem(.separator())
 
         // 4. Actions & System Diagnostics
@@ -373,6 +388,10 @@ final class MenuBarController: NSObject, NSMenuDelegate {
 
     @objc private func toggleRemoteSSH() {
         onToggleRemoteSSH(!currentStatus.includeRemoteSSH)
+    }
+
+    @objc private func toggleNotifyOnQuotaReset() {
+        onToggleNotifyOnQuotaReset(!currentStatus.notifyOnQuotaReset)
     }
 
     @objc private func triggerRefreshNow() {

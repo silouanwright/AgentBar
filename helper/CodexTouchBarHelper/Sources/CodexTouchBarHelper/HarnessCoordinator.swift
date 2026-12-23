@@ -119,6 +119,7 @@ final class HarnessCoordinator {
     private let claudeStore = ClaudeUsageStore()
     private let antigravityStore: AntigravityUsageStore
     private let remoteSSHStore = RemoteSSHStatsStore()
+    private let quotaNotifier = QuotaResetNotifier()
     private let antigravityLogRoot: URL
     private let codexLogRoot: URL
     private let home = FileManager.default.homeDirectoryForCurrentUser
@@ -174,6 +175,8 @@ final class HarnessCoordinator {
     private var claudeSnapshot: ClaudeUsageSnapshot?
     private var antigravitySnapshot = AntigravityUsageSnapshot()
     private var antigravityPreload: Task<Void, Never>?
+    private var switchboardPreload: Task<Void, Never>?
+    private var lastSwitchboardRefresh = Date.distantPast
     private var remoteSSHSnapshot = RemoteSSHStatsSnapshot()
     private var remoteSSHTask: Task<Void, Never>?
 
@@ -196,6 +199,16 @@ final class HarnessCoordinator {
             guard let self, expanded, self.target == .zcode else { return }
             self.refreshRemote(RemoteRequest(includeAllProviders: true))
         }
+        touchBarController.onDisplayModeChange = { [weak self] mode in
+            guard let self, mode == .switchboard else { return }
+            self.refreshInactiveEnabledHarnesses(force: false)
+        }
+        touchBarController.onRefresh = { [weak self] in
+            guard let self else { return }
+            self.refreshNow()
+            self.refreshInactiveEnabledHarnesses(force: true)
+        }
+        quotaNotifier.prepareIfNeeded(enabled: config.notifyOnQuotaReset)
         menuBarController.start()
         updateMenuBar()
         if config.enabledHarnesses.contains(.antigravity) {
@@ -210,6 +223,7 @@ final class HarnessCoordinator {
                 else { self.updateMenuBar() }
             }
         }
+        refreshInactiveEnabledHarnesses(force: true)
         frontmostMonitor.start()
         if config.includeRemoteSSH {
             startRemoteSSHMonitoring()
@@ -221,12 +235,16 @@ final class HarnessCoordinator {
         frontmostMonitor.stop()
         antigravityPreload?.cancel()
         antigravityPreload = nil
+        switchboardPreload?.cancel()
+        switchboardPreload = nil
         stopRemoteSSHMonitoring()
         stopObservingZCode()
         isObservingZCode = false
         stopRefresh()
         target = .none
         touchBarController.onToggleDetails = nil
+        touchBarController.onDisplayModeChange = nil
+        touchBarController.onRefresh = nil
         touchBarController.hideImmediately()
         menuBarController.stop()
         let flushes = Array(flushTasks.values)
@@ -296,6 +314,74 @@ final class HarnessCoordinator {
             updateMenuBar()
         } catch {
             NSLog("AgentBar could not save remote SSH preference")
+        }
+    }
+
+    public func setNotifyOnQuotaReset(_ enabled: Bool) {
+        var next = config
+        next.notifyOnQuotaReset = enabled
+        do {
+            try next.save()
+            config = next
+            quotaNotifier.prepareIfNeeded(enabled: enabled)
+            updateMenuBar()
+        } catch {
+            NSLog("AgentBar could not save notification preference")
+        }
+    }
+
+    private func refreshInactiveEnabledHarnesses(force: Bool) {
+        let now = Date()
+        if !force, now.timeIntervalSince(lastSwitchboardRefresh) < 30 { return }
+        if !force, switchboardPreload != nil { return }
+        lastSwitchboardRefresh = now
+        switchboardPreload?.cancel()
+        let enabled = config.enabledHarnesses
+        let activeHarness = target.harnessID
+        switchboardPreload = Task { [weak self] in
+            guard let self else { return }
+            defer { self.switchboardPreload = nil }
+            var changed = false
+            for harness in enabled where harness != activeHarness {
+                guard !Task.isCancelled else { return }
+                switch harness {
+                case .claude:
+                    let snap = await self.claudeStore.refreshLocal()
+                    guard !Task.isCancelled else { return }
+                    self.claudeSnapshot = snap
+                    let pools = SubscriptionPoolSnapshots(claude: snap)
+                    let composed = SubscriptionPanelComposer.compose(harness: .claude, signal: snap.activeSignal, pools: pools).model
+                    self.panels[.claude] = composed
+                    self.quotaNotifier.observe(model: composed, enabled: self.config.notifyOnQuotaReset)
+                    changed = true
+                case .codex:
+                    let cached = await self.codexLoader.cached()
+                    let signal = await self.codexLoader.signal(paths: [], rescan: false)
+                    guard !Task.isCancelled else { return }
+                    if let signal { self.codexSignal = signal }
+                    if let cached {
+                        self.acceptCachedCodex(cached)
+                        let model = cached.toPanelModel(signal: self.codexSignal)
+                        self.panels[.codex] = model
+                        self.quotaNotifier.observe(model: model, enabled: self.config.notifyOnQuotaReset)
+                        changed = true
+                    }
+                case .antigravity:
+                    let snap = await self.antigravityStore.refreshNativeQuotas(force: false)
+                    guard !Task.isCancelled else { return }
+                    self.antigravitySnapshot = snap
+                    let model = snap.toPanelModel()
+                    self.panels[.antigravity] = model
+                    self.quotaNotifier.observe(model: model, enabled: self.config.notifyOnQuotaReset)
+                    changed = true
+                default:
+                    break
+                }
+            }
+            if changed {
+                if self.target != .none { self.render() }
+                else { self.updateMenuBar() }
+            }
         }
     }
 
@@ -955,11 +1041,20 @@ final class HarnessCoordinator {
         let pools = SubscriptionPoolSnapshots(codex: codexForRender, zcode: zcode, dsh: dshSnapshot,
                                               opencode: openCodeSnapshot, claude: claudeForRender,
                                               antigravity: antigravityForRender)
+        let nowSeconds = Int(now.timeIntervalSince1970)
         let next = SubscriptionPanelComposer.compose(harness: harness, signal: activeSignal, pools: pools,
                                                      codexHealthOverride: health, codexStatusOverride: status,
-                                                     now: Int(now.timeIntervalSince1970))
-        let model = next.model
-        panels[harness] = model
+                                                     now: nowSeconds)
+        let baseModel = next.model
+        panels[harness] = baseModel
+        quotaNotifier.observe(model: baseModel, enabled: config.notifyOnQuotaReset, now: nowSeconds)
+        let switchboardEntries: [SwitchboardEntry] = config.enabledHarnesses.map { item in
+            if let existing = panels[item] {
+                return existing.switchboardEntry(isActive: item == harness, now: nowSeconds)
+            }
+            return Self.placeholderSwitchboardEntry(for: item, isActive: item == harness)
+        }
+        let model = baseModel.withSwitchboard(switchboardEntries)
         // The menu uses the title as its summary heading.
         displayedModel = model.subtitleTag.map { tag in
             TouchBarPanelModel(harness: model.harness, title: model.title + " · " + tag, accent: model.accent,
@@ -967,11 +1062,31 @@ final class HarnessCoordinator {
                               summaryRow2: model.summaryRow2, details: model.details,
                               detailSummary1: model.detailSummary1, detailSummary2: model.detailSummary2,
                               health: model.health, statusMessage: model.statusMessage, updatedAt: model.updatedAt,
-                              effortBadge: model.effortBadge, evidenceLabel: model.evidenceLabel)
+                              effortBadge: model.effortBadge, evidenceLabel: model.evidenceLabel,
+                              switchboard: switchboardEntries)
         } ?? model
         if present { touchBarController.show(model: model, target: target) }
         else { touchBarController.update(model: model) }
         updateMenuBar()
+    }
+
+    private static func placeholderSwitchboardEntry(for harness: HarnessID, isActive: Bool) -> SwitchboardEntry {
+        let title: String
+        let accent: HarnessAccent
+        switch harness {
+        case .antigravity: (title, accent) = ("AGY", .antigravityIndigo)
+        case .claude: (title, accent) = ("Claude", .claudeTerracotta)
+        case .codex: (title, accent) = ("Codex", .codexLime)
+        case .zcode: (title, accent) = ("ZCode", .zcodeCyan)
+        case .dsh: (title, accent) = ("DSH", .dshCobalt)
+        case .opencode: (title, accent) = ("OpenC", .opencodeAmber)
+        }
+        return SwitchboardEntry(
+            harness: harness, title: title, accent: accent, isActive: isActive,
+            primaryRemaining: nil, secondaryRemaining: nil,
+            subtitle: AppLocalization.text(zh: "待同步", en: "Pending"),
+            health: .loading
+        )
     }
 
     private func updateMenuBar() {
@@ -992,7 +1107,8 @@ final class HarnessCoordinator {
             language: config.language,
             includeRemoteSSH: config.includeRemoteSSH,
             remoteHostCount: discoveredRemotes,
-            enabledHarnesses: config.enabledHarnesses
+            enabledHarnesses: config.enabledHarnesses,
+            notifyOnQuotaReset: config.notifyOnQuotaReset
         ))
     }
 }

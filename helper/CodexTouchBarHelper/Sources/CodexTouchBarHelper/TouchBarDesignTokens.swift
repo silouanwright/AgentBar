@@ -68,6 +68,15 @@ enum TouchBarMetrics {
     static let detailCellHorizontalPadding: CGFloat = 4.0
     static let maxDetailColumns: Int = 5
 
+    // Switchboard zone (x: 14...664) + interactive refresh pill (x: 672...714)
+    static let switchboardZoneX: CGFloat = 14
+    static let switchboardZoneWidth: CGFloat = 650
+    static let switchboardColumnGap: CGFloat = 8
+    static let maxSwitchboardHarnesses: Int = 4
+    static let refreshButtonRect = NSRect(x: 672, y: 2.0, width: 42, height: 21.5)
+    static let refreshButtonRadius: CGFloat = 5.5
+    static let modeDotsY: CGFloat = 25.5
+
     // Static Effort micro-pill (detail view right summary bay, x <= 699)
     static let effortPillHeight: CGFloat = 11.6
     static let effortPillRadius: CGFloat = 3.2
@@ -130,6 +139,13 @@ enum TouchBarPalette {
     static let dangerCrimson = NSColor(srgbRed: 1.0, green: 0.34, blue: 0.30, alpha: 1.0)
     static let staleDot = NSColor(srgbRed: 0.96, green: 0.68, blue: 0.20, alpha: 1.0)
     static let errorDot = NSColor(srgbRed: 1.0, green: 0.28, blue: 0.26, alpha: 1.0)
+    static let paceMarkerFill = NSColor(white: 1.0, alpha: 0.88)
+    static let paceMarkerShadow = NSColor(white: 0.0, alpha: 0.55)
+    static let switchboardActiveFill = NSColor(white: 1.0, alpha: 0.08)
+    static let refreshButtonFill = NSColor(white: 1.0, alpha: 0.10)
+    static let refreshButtonStroke = NSColor(white: 1.0, alpha: 0.24)
+    static let modeDotInactive = NSColor(white: 1.0, alpha: 0.22)
+    static let modeDotActive = NSColor(white: 1.0, alpha: 0.82)
 
     static func accentColor(for accent: HarnessAccent) -> NSColor {
         switch accent {

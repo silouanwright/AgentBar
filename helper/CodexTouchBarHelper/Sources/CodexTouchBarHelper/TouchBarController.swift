@@ -22,6 +22,12 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
         view.onToggleDetails = { [weak self] expanded in
             self?.onToggleDetails?(expanded)
         }
+        view.onDisplayModeChange = { [weak self] mode in
+            self?.onDisplayModeChange?(mode)
+        }
+        view.onRefresh = { [weak self] in
+            self?.onRefresh?()
+        }
         return view
     }()
 
@@ -46,6 +52,8 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
     private(set) var activeHarness: HarnessID?
     private(set) var isPresented = false
     var onToggleDetails: ((Bool) -> Void)?
+    var onDisplayModeChange: ((TouchBarDisplayMode) -> Void)?
+    var onRefresh: (() -> Void)?
 
     // Legacy state kept for backward-compatible AppDelegate & test callers
     private var codexSnapshot: UsageSnapshot = .placeholder

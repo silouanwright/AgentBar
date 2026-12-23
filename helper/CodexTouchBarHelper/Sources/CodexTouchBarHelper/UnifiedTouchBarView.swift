@@ -3,16 +3,32 @@ import CodexTouchBarCore
 import QuartzCore
 
 enum TouchBarPanelRenderer {
-    static func draw(model: TouchBarPanelModel, in bounds: NSRect, showsDetails: Bool) {
+    static func draw(
+        model: TouchBarPanelModel,
+        in bounds: NSRect,
+        displayMode: TouchBarDisplayMode,
+        refreshHighlighted: Bool = false
+    ) {
         NSColor.clear.setFill()
         bounds.fill()
 
-        if showsDetails && !model.details.isEmpty {
+        switch displayMode {
+        case .switchboard where model.switchboard.count >= 2:
+            drawSwitchboardMode(model: model, refreshHighlighted: refreshHighlighted)
+        case .telemetry where !model.details.isEmpty:
             drawDetailMode(model: model)
-        } else {
+            if model.switchboard.count >= 2 {
+                drawModeDots(activeIndex: 2, centerX: 705, y: TouchBarMetrics.modeDotsY)
+            }
+            drawHealthIndicator(model.health)
+        default:
             drawCompactMode(model: model)
+            drawHealthIndicator(model.health)
         }
-        drawHealthIndicator(model.health)
+    }
+
+    static func draw(model: TouchBarPanelModel, in bounds: NSRect, showsDetails: Bool) {
+        draw(model: model, in: bounds, displayMode: showsDetails ? .telemetry : .compact)
     }
 
     // MARK: - Compact Primary Mode
@@ -27,6 +43,140 @@ enum TouchBarPanelRenderer {
 
         drawHairlineDivider(x: TouchBarMetrics.rightDividerX, color: TouchBarPalette.hairlineDivider)
         drawSummaryColumn(row1: model.summaryRow1, row2: model.summaryRow2)
+    }
+
+    // MARK: - Switchboard Expanded Mode (Tap 1)
+
+    private static func drawSwitchboardMode(model: TouchBarPanelModel, refreshHighlighted: Bool) {
+        drawAccentPill(for: model.accent)
+
+        let entries = Array(model.switchboard.prefix(TouchBarMetrics.maxSwitchboardHarnesses))
+        let paceEntry = model.activePaceEntry()
+        let totalColumns = entries.count + 1
+        let gap = TouchBarMetrics.switchboardColumnGap
+        let totalGap = CGFloat(max(0, totalColumns - 1)) * gap
+        let colWidth = floor((TouchBarMetrics.switchboardZoneWidth - totalGap) / CGFloat(totalColumns))
+
+        for (index, entry) in entries.enumerated() {
+            let colX = TouchBarMetrics.switchboardZoneX + CGFloat(index) * (colWidth + gap)
+            drawSwitchboardColumn(entry, x: colX, width: colWidth)
+            let dividerX = colX + colWidth + gap * 0.5
+            drawHairlineDivider(x: dividerX, color: TouchBarPalette.detailDivider)
+        }
+
+        let paceX = TouchBarMetrics.switchboardZoneX + CGFloat(entries.count) * (colWidth + gap)
+        drawDetailColumn(paceEntry, x: paceX, width: colWidth)
+
+        drawRefreshButton(accent: model.accent, highlighted: refreshHighlighted)
+        drawModeDots(activeIndex: 1, centerX: TouchBarMetrics.refreshButtonRect.midX, y: TouchBarMetrics.modeDotsY)
+    }
+
+    private static func drawSwitchboardColumn(_ entry: SwitchboardEntry, x: CGFloat, width: CGFloat) {
+        if entry.isActive {
+            let highlightRect = NSRect(x: x + 0.5, y: 1.0, width: width - 1.0, height: TouchBarMetrics.canvasSize.height - 2.0)
+            let path = NSBezierPath(roundedRect: highlightRect, xRadius: 4.5, yRadius: 4.5)
+            TouchBarPalette.switchboardActiveFill.setFill()
+            path.fill()
+        }
+
+        let padding = TouchBarMetrics.detailCellHorizontalPadding
+        let innerX = x + padding
+        let innerWidth = max(24, width - padding * 2)
+
+        let dotSize: CGFloat = 4.6
+        let dotRect = NSRect(x: innerX, y: 5.4, width: dotSize, height: dotSize)
+        TouchBarPalette.accentColor(for: entry.accent).setFill()
+        NSBezierPath(ovalIn: dotRect).fill()
+
+        let quotaText: String
+        switch (entry.primaryRemaining, entry.secondaryRemaining) {
+        case let (first?, second?):
+            quotaText = "\(UsageFormatting.percentLabel(first))·\(UsageFormatting.percentLabel(second))"
+        case let (first?, nil):
+            quotaText = UsageFormatting.percentLabel(first)
+        case let (nil, second?):
+            quotaText = UsageFormatting.percentLabel(second)
+        case (nil, nil):
+            quotaText = "--"
+        }
+
+        let measuredValueWidth = ceil(
+            (quotaText as NSString).size(withAttributes: [.font: TouchBarTypography.detailValue]).width
+        )
+        let valueWidth = min(innerWidth * 0.62, max(24, measuredValueWidth + 2))
+        let titleX = innerX + dotSize + 4.0
+        let titleWidth = max(14, innerWidth - dotSize - 4.0 - valueWidth - 3.0)
+        let titleColor = entry.isActive ? TouchBarPalette.primaryText : TouchBarPalette.secondaryText
+        let valueColor = entry.tightestUsedPercent != nil
+            ? TouchBarPalette.quotaTextColor(usedPercent: entry.tightestUsedPercent)
+            : TouchBarPalette.tertiaryText
+
+        drawText(
+            entry.title,
+            in: NSRect(x: titleX, y: 0.8, width: titleWidth, height: 14.2),
+            font: TouchBarTypography.detailTitle,
+            color: titleColor,
+            alignment: .left,
+            lineBreakMode: .byTruncatingTail
+        )
+        drawText(
+            quotaText,
+            in: NSRect(x: innerX + innerWidth - valueWidth, y: 0.5, width: valueWidth, height: 14.5),
+            font: TouchBarTypography.detailValue,
+            color: valueColor,
+            alignment: .right,
+            lineBreakMode: .byClipping
+        )
+        drawText(
+            entry.subtitle,
+            in: NSRect(x: innerX, y: 15.8, width: innerWidth, height: 13.8),
+            font: TouchBarTypography.detailSubtitle,
+            color: TouchBarPalette.secondaryText,
+            alignment: .left,
+            lineBreakMode: .byTruncatingTail
+        )
+    }
+
+    private static func drawRefreshButton(accent: HarnessAccent, highlighted: Bool) {
+        let rect = TouchBarMetrics.refreshButtonRect
+        let path = NSBezierPath(
+            roundedRect: rect,
+            xRadius: TouchBarMetrics.refreshButtonRadius,
+            yRadius: TouchBarMetrics.refreshButtonRadius
+        )
+        let fill = highlighted
+            ? TouchBarPalette.accentColor(for: accent).withAlphaComponent(0.32)
+            : TouchBarPalette.refreshButtonFill
+        let stroke = highlighted
+            ? TouchBarPalette.accentColor(for: accent).withAlphaComponent(0.75)
+            : TouchBarPalette.refreshButtonStroke
+        fill.setFill()
+        path.fill()
+        stroke.setStroke()
+        path.lineWidth = 0.8
+        path.stroke()
+
+        drawText(
+            "↻",
+            in: NSRect(x: rect.minX, y: rect.minY + 1.0, width: rect.width, height: rect.height - 2.0),
+            font: NSFont.systemFont(ofSize: 13.5, weight: .semibold),
+            color: highlighted ? TouchBarPalette.accentColor(for: accent) : TouchBarPalette.primaryText,
+            alignment: .center,
+            lineBreakMode: .byClipping
+        )
+    }
+
+    private static func drawModeDots(activeIndex: Int, centerX: CGFloat, y: CGFloat) {
+        let dotSize: CGFloat = 2.4
+        let spacing: CGFloat = 5.0
+        let totalWidth = dotSize * 3 + spacing * 2
+        let startX = centerX - totalWidth * 0.5
+        for index in 0..<3 {
+            let dotRect = NSRect(x: startX + CGFloat(index) * (dotSize + spacing), y: y, width: dotSize, height: dotSize)
+            let color = index == activeIndex ? TouchBarPalette.modeDotActive : TouchBarPalette.modeDotInactive
+            color.setFill()
+            NSBezierPath(ovalIn: dotRect).fill()
+        }
     }
 
     // MARK: - Detail Expanded Mode
@@ -386,10 +536,14 @@ enum TouchBarPanelRenderer {
                 alignment: .left,
                 lineBreakMode: .byClipping
             )
+            let paceExpected = UsageFormatting.windowDurationSeconds(forLabel: label).flatMap { seconds in
+                UsageFormatting.quotaPace(usedPercent: usedPercent, resetsAt: resetsAt, windowSeconds: seconds)?.expectedRemainingPercent
+            }
             drawSegmentedBar(
                 x: TouchBarMetrics.barX,
                 y: y + TouchBarMetrics.barVerticalOffset,
-                usedPercent: usedPercent
+                usedPercent: usedPercent,
+                paceExpectedRemaining: paceExpected
             )
             let valueText = valueOverride ?? UsageFormatting.balanceLabel(usedPercent: usedPercent)
             let valueColor = valueOverride != nil
@@ -405,7 +559,7 @@ enum TouchBarPanelRenderer {
             )
             if let resetsAt, resetsAt > 0 {
                 drawText(
-                    UsageFormatting.resetLabel(resetsAt),
+                    UsageFormatting.countdownLabel(resetsAt),
                     in: NSRect(x: TouchBarMetrics.dateX, y: y + 1.1, width: TouchBarMetrics.dateWidth, height: TouchBarMetrics.rowHeight),
                     font: TouchBarTypography.date,
                     color: TouchBarPalette.secondaryText,
@@ -414,7 +568,7 @@ enum TouchBarPanelRenderer {
                 )
             } else if usedPercent == nil {
                 drawText(
-                    "--/-- --:--",
+                    "--",
                     in: NSRect(x: TouchBarMetrics.dateX, y: y + 1.1, width: TouchBarMetrics.dateWidth, height: TouchBarMetrics.rowHeight),
                     font: TouchBarTypography.date,
                     color: TouchBarPalette.tertiaryText,
@@ -504,7 +658,12 @@ enum TouchBarPanelRenderer {
 
     // MARK: - Precision Gauges & Tickets
 
-    private static func drawSegmentedBar(x: CGFloat, y: CGFloat, usedPercent: Double?) {
+    private static func drawSegmentedBar(
+        x: CGFloat,
+        y: CGFloat,
+        usedPercent: Double?,
+        paceExpectedRemaining: Double? = nil
+    ) {
         let remaining = UsageFormatting.remainingPercent(usedPercent: usedPercent) ?? 0
         let segments = TouchBarMetrics.segmentCount
         let segW = TouchBarMetrics.segmentWidth
@@ -567,6 +726,18 @@ enum TouchBarPanelRenderer {
                 ).fill()
             }
             NSGraphicsContext.restoreGraphicsState()
+        }
+
+        if hasValue, let expected = paceExpectedRemaining, expected > 1, expected < 99 {
+            let totalWidth = CGFloat(segments) * segW + CGFloat(segments - 1) * gap
+            let markerX = x + totalWidth * CGFloat(expected / 100.0)
+            let shadowRect = NSRect(x: markerX - 1.3, y: y - 1.4, width: 2.6, height: segH + 2.8)
+            TouchBarPalette.paceMarkerShadow.setFill()
+            NSBezierPath(roundedRect: shadowRect, xRadius: 1.0, yRadius: 1.0).fill()
+
+            let tickRect = NSRect(x: markerX - 0.65, y: y - 1.2, width: 1.3, height: segH + 2.4)
+            TouchBarPalette.paceMarkerFill.setFill()
+            NSBezierPath(roundedRect: tickRect, xRadius: 0.65, yRadius: 0.65).fill()
         }
     }
 
@@ -762,9 +933,12 @@ final class UnifiedTouchBarView: NSView {
             let identityChanged = model.harness != oldValue.harness
                 || model.title != oldValue.title
                 || model.subtitleTag != oldValue.subtitleTag
-            if model.details.isEmpty && showsDetails {
-                showsDetails = false
+            if displayMode == .switchboard && model.switchboard.count < 2 {
+                displayMode = model.details.isEmpty ? .compact : .telemetry
+            } else if displayMode == .telemetry && model.details.isEmpty {
+                displayMode = .compact
             }
+            updateButtons()
             updateAccessibility()
             if identityChanged {
                 applySubtleCrossFade()
@@ -773,10 +947,15 @@ final class UnifiedTouchBarView: NSView {
         }
     }
 
-    private(set) var showsDetails = false
+    private(set) var displayMode: TouchBarDisplayMode = .compact
+    var showsDetails: Bool { displayMode != .compact }
     var onToggleDetails: ((Bool) -> Void)?
+    var onDisplayModeChange: ((TouchBarDisplayMode) -> Void)?
+    var onRefresh: (() -> Void)?
 
     private let tapButton = NSButton(frame: .zero)
+    private let refreshButton = NSButton(frame: .zero)
+    private var refreshHighlighted = false
 
     override var isFlipped: Bool { true }
     override var intrinsicContentSize: NSSize { TouchBarMetrics.canvasSize }
@@ -798,6 +977,17 @@ final class UnifiedTouchBarView: NSView {
         tapButton.target = self
         tapButton.action = #selector(toggleDetails)
         addSubview(tapButton)
+
+        refreshButton.frame = TouchBarMetrics.refreshButtonRect
+        refreshButton.title = ""
+        refreshButton.isTransparent = true
+        refreshButton.isBordered = false
+        refreshButton.target = self
+        refreshButton.action = #selector(triggerRefresh)
+        refreshButton.setAccessibilityLabel(AppLocalization.text(zh: "立即刷新", en: "Refresh Now"))
+        addSubview(refreshButton)
+
+        updateButtons()
         updateAccessibility()
     }
 
@@ -806,29 +996,80 @@ final class UnifiedTouchBarView: NSView {
         super.init(coder: coder)
     }
 
+    private var canExpand: Bool {
+        model.switchboard.count >= 2 || !model.details.isEmpty
+    }
+
     @objc func toggleDetails() {
-        guard !model.details.isEmpty else { return }
-        showsDetails.toggle()
+        guard canExpand else { return }
+        let wasExpanded = showsDetails
+        switch displayMode {
+        case .compact:
+            displayMode = model.switchboard.count >= 2 ? .switchboard : .telemetry
+        case .switchboard:
+            displayMode = model.details.isEmpty ? .compact : .telemetry
+        case .telemetry:
+            displayMode = .compact
+        }
+        updateButtons()
         applySubtleCrossFade()
         needsDisplay = true
-        onToggleDetails?(showsDetails)
+        onDisplayModeChange?(displayMode)
+        if showsDetails != wasExpanded {
+            onToggleDetails?(showsDetails)
+        }
+    }
+
+    @objc func triggerRefresh() {
+        refreshHighlighted = true
+        needsDisplay = true
+        onRefresh?()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) { [weak self] in
+            guard let self else { return }
+            self.refreshHighlighted = false
+            self.needsDisplay = true
+        }
+    }
+
+    func setDisplayMode(_ nextMode: TouchBarDisplayMode) {
+        let resolved: TouchBarDisplayMode
+        switch nextMode {
+        case .compact:
+            resolved = .compact
+        case .switchboard:
+            resolved = model.switchboard.count >= 2 ? .switchboard : (model.details.isEmpty ? .compact : .telemetry)
+        case .telemetry:
+            resolved = model.details.isEmpty ? .compact : .telemetry
+        }
+        guard displayMode != resolved else { return }
+        displayMode = resolved
+        updateButtons()
+        applySubtleCrossFade()
+        needsDisplay = true
     }
 
     func setDetailsExpanded(_ expanded: Bool) {
-        let next = expanded && !model.details.isEmpty
-        guard showsDetails != next else { return }
-        showsDetails = next
-        applySubtleCrossFade()
-        needsDisplay = true
+        setDisplayMode(expanded ? .telemetry : .compact)
     }
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
-        TouchBarPanelRenderer.draw(model: model, in: bounds, showsDetails: showsDetails)
+        TouchBarPanelRenderer.draw(
+            model: model,
+            in: bounds,
+            displayMode: displayMode,
+            refreshHighlighted: refreshHighlighted
+        )
+    }
+
+    private func updateButtons() {
+        let showRefresh = displayMode == .switchboard && model.switchboard.count >= 2
+        refreshButton.isHidden = !showRefresh
+        refreshButton.isEnabled = showRefresh
     }
 
     private func updateAccessibility() {
-        tapButton.isEnabled = !model.details.isEmpty
+        tapButton.isEnabled = canExpand
         var parts = [model.title]
         if let tag = model.subtitleTag?.trimmingCharacters(in: .whitespacesAndNewlines), !tag.isEmpty {
             parts.append(tag)
@@ -837,6 +1078,7 @@ final class UnifiedTouchBarView: NSView {
             parts.append(effort.uppercased())
         }
         tapButton.setAccessibilityLabel("\(parts.joined(separator: " ")) \(AppLocalization.text(zh: "用量面板", en: "Usage Panel"))")
+        refreshButton.setAccessibilityLabel(AppLocalization.text(zh: "立即刷新", en: "Refresh Now"))
         toolTip = model.statusMessage
     }
 

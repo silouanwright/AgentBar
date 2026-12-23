@@ -14,6 +14,7 @@ public struct AntigravityUsageSnapshot: Codable, Equatable {
     public var todayTokens: Int?
     public var yesterdayTokens: Int?
     public var cumulativeTokens: Int?
+    public var latestContextTokens: Int?
     public var latestModel: String?
     public var statsReady = false
     public var fetchedAt: Int?
@@ -41,14 +42,42 @@ public struct AntigravityUsageSnapshot: Codable, Equatable {
             health = error != nil || quotaIsStale || !statsReady ? .stale : .live
         }
 
+        let otherRollingTitle = thirdParty ? "Gem 5h" : "3P 5h"
+        let otherWeeklyTitle = thirdParty
+            ? AppLocalization.text(zh: "Gem 周", en: "Gem 1w")
+            : AppLocalization.text(zh: "3P 周", en: "3P 1w")
+        let otherRolling = thirdParty ? gemini5h : thirdParty5h
+        let otherWeekly = thirdParty ? geminiWeekly : thirdPartyWeekly
+        let paceEntry = UsageFormatting.paceDetailEntry(
+            primary: (thirdParty ? "3P 5h" : AppLocalization.text(zh: "5小时", en: "5h"), rolling?.usedPercent, rolling?.resetsAt, 5 * 3_600),
+            secondary: (thirdParty ? AppLocalization.text(zh: "3P 周", en: "3P 1w") : AppLocalization.text(zh: "1周", en: "1w"), weekly?.usedPercent, weekly?.resetsAt, 7 * 86_400),
+            now: now
+        )
+        let yesterdayLabel = statsReady ? UsageFormatting.tokenCount(yesterdayTokens) : "…"
+        let contextOrYest: PanelDetailEntry
+        if let ctx = latestContextTokens, ctx > 0 {
+            contextOrYest = PanelDetailEntry(
+                title: AppLocalization.text(zh: "上下文", en: "Context"),
+                value: UsageFormatting.tokenCount(ctx),
+                subtitle: AppLocalization.text(zh: "昨日 ", en: "Yest ") + yesterdayLabel
+            )
+        } else {
+            contextOrYest = PanelDetailEntry(
+                title: AppLocalization.text(zh: "昨日Token", en: "Yesterday"),
+                value: yesterdayLabel
+            )
+        }
+
         return TouchBarPanelModel(
             harness: .antigravity, title: "AGY", subtitleTag: route.subscriptionTag, accent: route.accent,
             row1: .quota(thirdParty ? "3P 5h" : AppLocalization.text(zh: "5小时", en: "5h"), rolling),
             row2: .quota(thirdParty ? AppLocalization.text(zh: "3P 周", en: "3P 1w") : AppLocalization.text(zh: "1周", en: "1w"), weekly),
             summaryRow1: today, summaryRow2: cumulative,
             details: [
-                .quota("Gem 5h", gemini5h), .quota(AppLocalization.text(zh: "Gem 周", en: "Gem 1w"), geminiWeekly),
-                .quota("3P 5h", thirdParty5h), .quota(AppLocalization.text(zh: "3P 周", en: "3P 1w"), thirdPartyWeekly),
+                .quota(otherRollingTitle, otherRolling, now: now),
+                .quota(otherWeeklyTitle, otherWeekly, now: now),
+                paceEntry,
+                contextOrYest,
                 PanelDetailEntry(title: AppLocalization.text(zh: "最近模型", en: "Model"), value: UsageFormatting.shortModelName(latestModel))
             ],
             detailSummary1: today, detailSummary2: cumulative, health: health,
@@ -133,6 +162,7 @@ public actor AntigravityUsageStore {
     private struct ModelObservation: Codable, Equatable {
         let time: Date
         let name: String
+        var contextTokens: Int? = nil
     }
 
     private struct Cursor: Codable {
@@ -452,8 +482,16 @@ public actor AntigravityUsageStore {
                   value.utf8.allSatisfy({ Self.modelIDBytes.contains($0) }) else { return nil }
             return value
         }
-        if let model, cursor.latestModel.map({ (created, model) > ($0.time, $0.name) }) ?? true {
-            cursor.latestModel = ModelObservation(time: created, name: model)
+        let turnContext: Int?
+        if let input = record.input_tokens, let cached = record.cache_read_tokens, input >= 0, cached >= 0 {
+            let sum = addingCounts(input, cached)
+            turnContext = sum > 0 ? sum : nil
+        } else {
+            turnContext = nil
+        }
+        if let model, cursor.latestModel.map({ (created, model) >= ($0.time, $0.name) }) ?? true {
+            let prevCtx = cursor.latestModel?.time == created ? cursor.latestModel?.contextTokens : nil
+            cursor.latestModel = ModelObservation(time: created, name: model, contextTokens: turnContext ?? prevCtx)
         }
         guard let input = record.input_tokens, let output = record.output_tokens, let cached = record.cache_read_tokens,
               input >= 0, output >= 0, cached >= 0 else { return model != nil }
@@ -613,6 +651,7 @@ public actor AntigravityUsageStore {
             current.todayTokens = todayTokens
             current.yesterdayTokens = yesterdayTokens
             current.cumulativeTokens = total
+            current.latestContextTokens = latest?.contextTokens
             current.latestModel = latest?.name
             current.activeSignal = latest.map {
                 ActiveModelSignal(harness: .antigravity, modelID: $0.name, source: "agy-transcript",

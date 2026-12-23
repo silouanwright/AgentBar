@@ -16,6 +16,7 @@ public struct ClaudeUsageSnapshot: Codable, Equatable {
     public var cumulativeTokens: Int?
     public var todayMessages: Int?
     public var cacheHitRatio: Double?
+    public var latestContextTokens: Int?
     public var latestModel: String?
     public var fetchedAt: Int?
     public var error: String?
@@ -37,6 +38,7 @@ public struct ClaudeUsageSnapshot: Codable, Equatable {
         cumulativeTokens = try values.decodeIfPresent(Int.self, forKey: .cumulativeTokens)
         todayMessages = try values.decodeIfPresent(Int.self, forKey: .todayMessages)
         cacheHitRatio = try values.decodeIfPresent(Double.self, forKey: .cacheHitRatio)
+        latestContextTokens = try values.decodeIfPresent(Int.self, forKey: .latestContextTokens)
         latestModel = try values.decodeIfPresent(String.self, forKey: .latestModel)
         fetchedAt = try values.decodeIfPresent(Int.self, forKey: .fetchedAt)
         error = try values.decodeIfPresent(String.self, forKey: .error)
@@ -118,6 +120,7 @@ public actor ClaudeUsageStore {
         let model: String
         var effort: String? = nil
         var speed: String? = nil
+        var contextTokens: Int? = nil
     }
 
     private struct Settings: Decodable {
@@ -328,16 +331,25 @@ public actor ClaudeUsageStore {
               let message = record["message"] as? JSONObject, message["model"] as? String != "<synthetic>" else { return }
         let time = zcodeDate(record["timestamp"]) ?? fallbackDate
         let model = ActiveModelSignal.identifier(stringValue(message["model"]))
-        if let model, cache.latestAssistantModel.map({ (time, model) > ($0.time, $0.model) }) ?? true {
+        let usage = message["usage"] as? JSONObject
+        let turnContext: Int? = usage.flatMap { usage in
+            let input = Int(zcodeNonNegativeInteger(usage["input_tokens"]) ?? 0)
+            let cacheCreation = Int(zcodeNonNegativeInteger(usage["cache_creation_input_tokens"]) ?? 0)
+            let cacheRead = Int(zcodeNonNegativeInteger(usage["cache_read_input_tokens"]) ?? 0)
+            let sum = addingCounts(addingCounts(input, cacheCreation), cacheRead)
+            return sum > 0 ? sum : nil
+        }
+        if let model, cache.latestAssistantModel.map({ (time, model) >= ($0.time, $0.model) }) ?? true {
             let effort = ActiveModelSignal.normalizedEffort(stringValue(record["perTurnEffort"])
                 ?? stringValue(message["perTurnEffort"]) ?? stringValue(record["effort"]) ?? stringValue(message["effort"]))
-            let usage = message["usage"] as? JSONObject
+            let previousContext = cache.latestAssistantModel?.time == time ? cache.latestAssistantModel?.contextTokens : nil
             cache.latestAssistantModel = ModelObservation(time: time, model: model, effort: effort,
-                speed: usage?["speed"] as? String == "fast" ? "fast" : nil)
+                speed: usage?["speed"] as? String == "fast" ? "fast" : nil,
+                contextTokens: turnContext ?? previousContext)
             renderedDay = nil
             dirty = true
         }
-        guard let usage = message["usage"] as? JSONObject,
+        guard let usage,
               let id = stringValue(message["id"]) ?? stringValue(record["uuid"]) else { return }
         let counts = ["input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"]
             .map { Int(zcodeNonNegativeInteger(usage[$0]) ?? 0) }
@@ -429,6 +441,7 @@ public actor ClaudeUsageStore {
         snapshot.cumulativeTokens = cumulativeTokens
         snapshot.todayMessages = todayMessages
         snapshot.cacheHitRatio = totalInput > 0 ? cachedInput / totalInput : nil
+        snapshot.latestContextTokens = cache.latestAssistantModel?.contextTokens
         snapshot.latestModel = latestModel?.1
         let observation = cache.latestAssistantModel ?? latestModel.map { ModelObservation(time: $0.0, model: $0.1) }
         latestMessageSignal = observation.flatMap { observation in

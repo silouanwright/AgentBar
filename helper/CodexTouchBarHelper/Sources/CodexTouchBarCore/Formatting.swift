@@ -1,5 +1,17 @@
 import Foundation
 
+public struct QuotaPace: Equatable {
+    public let deltaPercent: Double
+    public let expectedRemainingPercent: Double
+    public let estimatedRunOutSeconds: Int?
+
+    public init(deltaPercent: Double, expectedRemainingPercent: Double, estimatedRunOutSeconds: Int?) {
+        self.deltaPercent = deltaPercent
+        self.expectedRemainingPercent = expectedRemainingPercent
+        self.estimatedRunOutSeconds = estimatedRunOutSeconds
+    }
+}
+
 public enum UsageFormatting {
     public static func clamp(_ value: Double, low: Double = 0, high: Double = 100) -> Double {
         max(low, min(high, value))
@@ -37,6 +49,127 @@ public enum UsageFormatting {
         dateLock.lock()
         defer { dateLock.unlock() }
         return resetFormatter.string(from: Date(timeIntervalSince1970: TimeInterval(timestamp)))
+    }
+
+    public static func durationShort(_ seconds: Int) -> String {
+        let clamped = max(0, seconds)
+        if clamped < 60 { return "<1m" }
+        if clamped < 3_600 {
+            return "\(clamped / 60)m"
+        }
+        if clamped < 86_400 {
+            let hours = clamped / 3_600
+            let minutes = (clamped % 3_600) / 60
+            return minutes == 0 ? "\(hours)h" : String(format: "%dh%02dm", hours, minutes)
+        }
+        let days = clamped / 86_400
+        let hours = (clamped % 86_400) / 3_600
+        return hours == 0 ? "\(days)d" : "\(days)d \(hours)h"
+    }
+
+    public static func countdownLabel(_ timestamp: Int?, now: Int = Int(Date().timeIntervalSince1970)) -> String {
+        guard let timestamp, timestamp > 0 else { return "--" }
+        let remaining = timestamp - now
+        if remaining <= 0 {
+            return AppLocalization.text(zh: "即将重置", en: "Soon")
+        }
+        return durationShort(remaining)
+    }
+
+    public static func windowDurationSeconds(forLabel label: String) -> Int? {
+        let lower = label.lowercased()
+        if lower.contains("5h") || lower.contains("5小时") { return 5 * 3_600 }
+        if lower.contains("1w") || lower.contains("1周") || lower.contains("7d") || lower.hasSuffix("周") { return 7 * 86_400 }
+        if lower.contains("1m") || lower.contains("1月") || lower.contains("30d") || lower.hasSuffix("月") { return 30 * 86_400 }
+        return nil
+    }
+
+    public static func quotaPace(
+        usedPercent: Double?,
+        resetsAt: Int?,
+        windowSeconds: Int,
+        now: Int = Int(Date().timeIntervalSince1970)
+    ) -> QuotaPace? {
+        guard let usedPercent, usedPercent.isFinite, (0...100).contains(usedPercent),
+              let resetsAt, resetsAt > now, windowSeconds > 0 else { return nil }
+        let remainingSeconds = resetsAt - now
+        guard remainingSeconds > 0, remainingSeconds < windowSeconds else { return nil }
+        let expectedRemaining = clamp((Double(remainingSeconds) / Double(windowSeconds)) * 100.0)
+        let actualRemaining = clamp(100.0 - usedPercent)
+        let delta = actualRemaining - expectedRemaining
+        let elapsed = windowSeconds - remainingSeconds
+        var runOut: Int?
+        if elapsed >= 300, usedPercent >= 2.0, actualRemaining > 0 {
+            let burnPerSecond = usedPercent / Double(elapsed)
+            if burnPerSecond > 0 {
+                let secondsToEmpty = actualRemaining / burnPerSecond
+                if secondsToEmpty.isFinite, secondsToEmpty < Double(remainingSeconds) {
+                    runOut = max(60, Int(secondsToEmpty.rounded()))
+                }
+            }
+        }
+        return QuotaPace(deltaPercent: delta, expectedRemainingPercent: expectedRemaining, estimatedRunOutSeconds: runOut)
+    }
+
+    public static func paceDeltaLabel(_ deltaPercent: Double) -> String {
+        let rounded = Int(deltaPercent.rounded())
+        if rounded > 0 { return "+\(rounded)%" }
+        if rounded < 0 { return "\(rounded)%" }
+        return "0%"
+    }
+
+    public static func paceDetailEntry(
+        primary: (label: String, usedPercent: Double?, resetsAt: Int?, windowSeconds: Int)?,
+        secondary: (label: String, usedPercent: Double?, resetsAt: Int?, windowSeconds: Int)?,
+        now: Int = Int(Date().timeIntervalSince1970)
+    ) -> PanelDetailEntry {
+        let candidates: [(label: String, pace: QuotaPace, resetsAt: Int)] = [primary, secondary].compactMap { item in
+            guard let item, let resetsAt = item.resetsAt,
+                  let pace = quotaPace(usedPercent: item.usedPercent, resetsAt: resetsAt, windowSeconds: item.windowSeconds, now: now) else {
+                return nil
+            }
+            return (item.label, pace, resetsAt)
+        }
+        guard let chosen = candidates.min(by: { $0.pace.deltaPercent < $1.pace.deltaPercent }) else {
+            return PanelDetailEntry(
+                title: AppLocalization.text(zh: "节奏", en: "Pace"),
+                value: "--",
+                subtitle: AppLocalization.text(zh: "等待配额", en: "No window")
+            )
+        }
+        let value = paceDeltaLabel(chosen.pace.deltaPercent)
+        let subtitle: String
+        let alertUsed: Double?
+        if chosen.pace.deltaPercent >= 0 {
+            subtitle = AppLocalization.text(
+                zh: "稳健 · \(countdownLabel(chosen.resetsAt, now: now))",
+                en: "Safe · \(countdownLabel(chosen.resetsAt, now: now))"
+            )
+            alertUsed = 0
+        } else if let eta = chosen.pace.estimatedRunOutSeconds {
+            subtitle = AppLocalization.text(zh: "约\(durationShort(eta))耗尽", en: "Out ~\(durationShort(eta))")
+            alertUsed = chosen.pace.deltaPercent <= -15 ? 95 : 78
+        } else {
+            subtitle = AppLocalization.text(zh: "偏快 · \(countdownLabel(chosen.resetsAt, now: now))", en: "Fast · \(countdownLabel(chosen.resetsAt, now: now))")
+            alertUsed = chosen.pace.deltaPercent <= -15 ? 95 : 78
+        }
+        let shortWindow: String
+        let lower = chosen.label.lowercased()
+        if lower.contains("5h") || lower.contains("5小时") {
+            shortWindow = "5h"
+        } else if lower.contains("1w") || lower.contains("1周") || lower.contains("7d") || lower.hasSuffix("周") {
+            shortWindow = AppLocalization.text(zh: "周", en: "1w")
+        } else if lower.contains("1m") || lower.contains("1月") || lower.hasSuffix("月") {
+            shortWindow = AppLocalization.text(zh: "月", en: "1m")
+        } else {
+            shortWindow = chosen.label
+        }
+        return PanelDetailEntry(
+            title: "\(shortWindow)\(AppLocalization.text(zh: "节奏", en: " Pace"))",
+            value: value,
+            subtitle: subtitle,
+            usedPercent: alertUsed
+        )
     }
 
     public static func currency(_ amount: Double?, symbol: String = "$") -> String {

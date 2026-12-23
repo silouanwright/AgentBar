@@ -10,6 +10,7 @@ public struct HarnessConfig {
     public var menuBarQuotaMode: MenuBarQuotaMode
     public var language: AppLanguage
     public var includeRemoteSSH: Bool
+    public var notifyOnQuotaReset: Bool
     public let remoteHosts: [String]
     public let remoteHarnesses: [HarnessID]
     private var persistedMatchers: [HarnessID: [String]]
@@ -23,11 +24,13 @@ public struct HarnessConfig {
                 showMenuBarQuota: Bool = true, menuBarQuotaMode: MenuBarQuotaMode = .remaining,
                 language: AppLanguage = .auto,
                 includeRemoteSSH: Bool = true, remoteHosts: [String] = [],
-                remoteHarnesses: [HarnessID] = [.antigravity, .codex]) {
+                remoteHarnesses: [HarnessID] = [.antigravity, .codex],
+                notifyOnQuotaReset: Bool = true) {
         self.showMenuBarQuota = showMenuBarQuota
         self.menuBarQuotaMode = menuBarQuotaMode
         self.language = language
         self.includeRemoteSSH = includeRemoteSSH
+        self.notifyOnQuotaReset = notifyOnQuotaReset
         self.remoteHosts = remoteHosts
         self.remoteHarnesses = remoteHarnesses
         self.persistedMatchers = customAppMatchers
@@ -41,6 +44,7 @@ public struct HarnessConfig {
         let menuBarQuotaMode: MenuBarQuotaMode?
         let language: AppLanguage?
         let includeRemoteSSH: Bool?
+        let notifyOnQuotaReset: Bool?
         let remoteHosts: [String]?
         let remoteHarnesses: [HarnessID]?
         let enabledHarnesses: [HarnessID]?
@@ -85,7 +89,8 @@ public struct HarnessConfig {
                     showMenuBarQuota: file?.showMenuBarQuota ?? true, menuBarQuotaMode: file?.menuBarQuotaMode ?? .remaining,
                     language: file?.language ?? .auto,
                     includeRemoteSSH: file?.includeRemoteSSH ?? true, remoteHosts: file?.remoteHosts ?? [],
-                    remoteHarnesses: file?.remoteHarnesses ?? [.antigravity, .codex])
+                    remoteHarnesses: file?.remoteHarnesses ?? [.antigravity, .codex],
+                    notifyOnQuotaReset: file?.notifyOnQuotaReset ?? true)
         config.persistedMatchers = persistedMatchers
         return config
     }
@@ -115,6 +120,7 @@ public struct HarnessConfig {
         file["menuBarQuotaMode"] = menuBarQuotaMode.rawValue
         file["language"] = language.rawValue
         file["includeRemoteSSH"] = includeRemoteSSH
+        file["notifyOnQuotaReset"] = notifyOnQuotaReset
         if !remoteHosts.isEmpty || file["remoteHosts"] != nil {
             file["remoteHosts"] = remoteHosts
         }

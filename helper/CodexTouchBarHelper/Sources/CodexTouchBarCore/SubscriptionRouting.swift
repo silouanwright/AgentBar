@@ -360,7 +360,7 @@ public enum SubscriptionPanelComposer {
     ) -> (model: TouchBarPanelModel, route: SubscriptionRoute) {
         let route = SubscriptionRouter.resolve(signal, harness: harness)
         if harness == .codex {
-            return ((pools.codex ?? .placeholder).toPanelModel(health: codexHealthOverride, statusMessage: codexStatusOverride, signal: signal), route)
+            return ((pools.codex ?? .placeholder).toPanelModel(health: codexHealthOverride, statusMessage: codexStatusOverride, signal: signal, now: now), route)
         }
         if harness == .antigravity {
             var snapshot = pools.antigravity ?? AntigravityUsageSnapshot()
@@ -498,13 +498,48 @@ public enum SubscriptionPanelComposer {
             }
         case .claudeOfficial:
             if claude.fiveHour != nil || claude.sevenDay != nil {
-                row1 = .quota(AppLocalization.text(zh: "5小时", en: "5h"), claude.fiveHour)
-                row2 = .quota(AppLocalization.text(zh: "1周", en: "1w"), claude.sevenDay)
+                let fiveLabel = AppLocalization.text(zh: "5小时", en: "5h")
+                let weekLabel = AppLocalization.text(zh: "1周", en: "1w")
+                row1 = .quota(fiveLabel, claude.fiveHour)
+                row2 = .quota(weekLabel, claude.sevenDay)
                 summary1 = local.detailSummary1
-                var quotas: [PanelDetailEntry] = [.quota(AppLocalization.text(zh: "5小时", en: "5h"), claude.fiveHour), .quota(AppLocalization.text(zh: "1周", en: "1w"), claude.sevenDay)]
-                if let opus = claude.sevenDayOpus { quotas.append(.quota(AppLocalization.text(zh: "Opus 周", en: "Opus 1w"), opus)) }
-                if let sonnet = claude.sevenDaySonnet { quotas.append(.quota(AppLocalization.text(zh: "Sonnet 周", en: "Sonnet 1w"), sonnet)) }
-                details = quotas + details
+                let paceEntry = UsageFormatting.paceDetailEntry(
+                    primary: (fiveLabel, claude.fiveHour?.usedPercent, claude.fiveHour?.resetsAt, 5 * 3_600),
+                    secondary: (weekLabel, claude.sevenDay?.usedPercent, claude.sevenDay?.resetsAt, 7 * 86_400),
+                    now: now
+                )
+                let cacheText = UsageFormatting.percentLabel(claude.cacheHitRatio.map { $0 * 100 })
+                let contextEntry: PanelDetailEntry
+                if let ctx = claude.latestContextTokens, ctx > 0 {
+                    contextEntry = PanelDetailEntry(
+                        title: AppLocalization.text(zh: "上下文", en: "Context"),
+                        value: UsageFormatting.tokenCount(ctx),
+                        subtitle: AppLocalization.text(zh: "缓存 ", en: "Cache ") + cacheText
+                    )
+                } else {
+                    contextEntry = PanelDetailEntry(
+                        title: AppLocalization.text(zh: "缓存命中", en: "Cache Hit"),
+                        value: cacheText
+                    )
+                }
+                let messages = claude.todayMessages.map { AppLocalization.text(zh: "\($0)次", en: "\($0) msgs") } ?? ""
+                let modelEntry = PanelDetailEntry(
+                    title: AppLocalization.text(zh: "模型", en: "Model"),
+                    value: UsageFormatting.shortModelName(claude.latestModel),
+                    subtitle: messages
+                )
+                let yesterdayValue = claude.statsReady ? UsageFormatting.tokenCount(claude.yesterdayTokens) : "…"
+                let yesterdayEntry = PanelDetailEntry(
+                    title: AppLocalization.text(zh: "昨日Token", en: "Yesterday"),
+                    value: yesterdayValue
+                )
+                var telemetry: [PanelDetailEntry] = [paceEntry, contextEntry, modelEntry, yesterdayEntry]
+                if let opus = claude.sevenDayOpus {
+                    telemetry.append(.quota(AppLocalization.text(zh: "Opus 周", en: "Opus 1w"), opus, now: now))
+                } else if let sonnet = claude.sevenDaySonnet {
+                    telemetry.append(.quota(AppLocalization.text(zh: "Sonnet 周", en: "Sonnet 1w"), sonnet, now: now))
+                }
+                details = telemetry
                 updatedAt = claude.quotaUpdatedAt
                 health = updatedAt.map { now - $0 > 3600 } == true ? .stale : .live
             } else {
