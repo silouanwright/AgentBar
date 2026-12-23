@@ -536,6 +536,17 @@ struct TouchBarUIHarness {
         (unified.subviews.first as? NSButton)?.performClick(nil)
         precondition(unified.displayMode == .compact && !unified.showsDetails)
         precondition(modeEvents == [.switchboard, .telemetry, .compact])
+
+        // 5.8 Used % mode (0 -> 100% left-to-right fill with Now pace tick)
+        let claudeUsedMode = claudeWithSwitchboard.withQuotaMode(.used)
+        unified.model = claudeUsedMode
+        let usedRep = try renderRetina(unified, to: directory.appendingPathComponent("19-claude-used-mode.png"))
+        precondition(usedRep.pixelsWide == 1440 && usedRep.pixelsHigh == 60)
+        unified.setDisplayMode(.switchboard)
+        let usedSwitchRep = try renderRetina(unified, to: directory.appendingPathComponent("20-switchboard-used-mode.png"))
+        precondition(usedSwitchRep.pixelsWide == 1440 && usedSwitchRep.pixelsHigh == 60)
+        unified.setDisplayMode(.compact)
+
         unified.onDisplayModeChange = nil
         unified.onRefresh = nil
 

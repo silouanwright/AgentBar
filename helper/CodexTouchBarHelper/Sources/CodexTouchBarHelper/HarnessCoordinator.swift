@@ -430,7 +430,8 @@ final class HarnessCoordinator {
         do {
             try next.save()
             config = next
-            updateMenuBar()
+            if target != .none { render() }
+            else { updateMenuBar() }
         } catch {
             NSLog("AgentBar could not save Menu Bar quota preferences")
         }
@@ -1054,7 +1055,7 @@ final class HarnessCoordinator {
             }
             return Self.placeholderSwitchboardEntry(for: item, isActive: item == harness)
         }
-        let model = baseModel.withSwitchboard(switchboardEntries)
+        let model = baseModel.withSwitchboard(switchboardEntries, quotaMode: config.menuBarQuotaMode)
         // The menu uses the title as its summary heading.
         displayedModel = model.subtitleTag.map { tag in
             TouchBarPanelModel(harness: model.harness, title: model.title + " · " + tag, accent: model.accent,
@@ -1063,7 +1064,7 @@ final class HarnessCoordinator {
                               detailSummary1: model.detailSummary1, detailSummary2: model.detailSummary2,
                               health: model.health, statusMessage: model.statusMessage, updatedAt: model.updatedAt,
                               effortBadge: model.effortBadge, evidenceLabel: model.evidenceLabel,
-                              switchboard: switchboardEntries)
+                              switchboard: switchboardEntries, quotaMode: config.menuBarQuotaMode)
         } ?? model
         if present { touchBarController.show(model: model, target: target) }
         else { touchBarController.update(model: model) }

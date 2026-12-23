@@ -38,8 +38,8 @@ enum TouchBarPanelRenderer {
         drawIdentityTitle(title: model.title, subtitleTag: model.subtitleTag, accent: model.accent)
         drawHairlineDivider(x: TouchBarMetrics.leftDividerX, color: TouchBarPalette.hairlineDivider)
 
-        drawRow(model.row1, y: TouchBarMetrics.row1Y, accent: model.accent)
-        drawRow(model.row2, y: TouchBarMetrics.row2Y, accent: model.accent)
+        drawRow(model.row1, y: TouchBarMetrics.row1Y, accent: model.accent, quotaMode: model.quotaMode)
+        drawRow(model.row2, y: TouchBarMetrics.row2Y, accent: model.accent, quotaMode: model.quotaMode)
 
         drawHairlineDivider(x: TouchBarMetrics.rightDividerX, color: TouchBarPalette.hairlineDivider)
         drawSummaryColumn(row1: model.summaryRow1, row2: model.summaryRow2)
@@ -59,19 +59,24 @@ enum TouchBarPanelRenderer {
 
         for (index, entry) in entries.enumerated() {
             let colX = TouchBarMetrics.switchboardZoneX + CGFloat(index) * (colWidth + gap)
-            drawSwitchboardColumn(entry, x: colX, width: colWidth)
+            drawSwitchboardColumn(entry, x: colX, width: colWidth, quotaMode: model.quotaMode)
             let dividerX = colX + colWidth + gap * 0.5
             drawHairlineDivider(x: dividerX, color: TouchBarPalette.detailDivider)
         }
 
         let paceX = TouchBarMetrics.switchboardZoneX + CGFloat(entries.count) * (colWidth + gap)
-        drawDetailColumn(paceEntry, x: paceX, width: colWidth)
+        drawDetailColumn(paceEntry, x: paceX, width: colWidth, quotaMode: model.quotaMode)
 
         drawRefreshButton(accent: model.accent, highlighted: refreshHighlighted)
         drawModeDots(activeIndex: 1, centerX: TouchBarMetrics.refreshButtonRect.midX, y: TouchBarMetrics.modeDotsY)
     }
 
-    private static func drawSwitchboardColumn(_ entry: SwitchboardEntry, x: CGFloat, width: CGFloat) {
+    private static func drawSwitchboardColumn(
+        _ entry: SwitchboardEntry,
+        x: CGFloat,
+        width: CGFloat,
+        quotaMode: MenuBarQuotaMode
+    ) {
         if entry.isActive {
             let highlightRect = NSRect(x: x + 0.5, y: 1.0, width: width - 1.0, height: TouchBarMetrics.canvasSize.height - 2.0)
             let path = NSBezierPath(roundedRect: highlightRect, xRadius: 4.5, yRadius: 4.5)
@@ -88,14 +93,18 @@ enum TouchBarPanelRenderer {
         TouchBarPalette.accentColor(for: entry.accent).setFill()
         NSBezierPath(ovalIn: dotRect).fill()
 
+        func displayPercent(_ remaining: Double) -> String {
+            let value = quotaMode == .used ? UsageFormatting.clamp(100 - remaining) : UsageFormatting.clamp(remaining)
+            return UsageFormatting.percentLabel(value)
+        }
         let quotaText: String
         switch (entry.primaryRemaining, entry.secondaryRemaining) {
         case let (first?, second?):
-            quotaText = "\(UsageFormatting.percentLabel(first))·\(UsageFormatting.percentLabel(second))"
+            quotaText = "\(displayPercent(first))·\(displayPercent(second))"
         case let (first?, nil):
-            quotaText = UsageFormatting.percentLabel(first)
+            quotaText = displayPercent(first)
         case let (nil, second?):
-            quotaText = UsageFormatting.percentLabel(second)
+            quotaText = displayPercent(second)
         case (nil, nil):
             quotaText = "--"
         }
@@ -193,7 +202,7 @@ enum TouchBarPanelRenderer {
 
             for (index, entry) in entries.enumerated() {
                 let colX = TouchBarMetrics.detailZoneX + CGFloat(index) * (colWidth + gap)
-                drawDetailColumn(entry, x: colX, width: colWidth)
+                drawDetailColumn(entry, x: colX, width: colWidth, quotaMode: model.quotaMode)
                 if index < count - 1 {
                     let dividerX = colX + colWidth + gap * 0.5
                     drawHairlineDivider(x: dividerX, color: TouchBarPalette.detailDivider)
@@ -211,10 +220,21 @@ enum TouchBarPanelRenderer {
         }
     }
 
-    private static func drawDetailColumn(_ entry: PanelDetailEntry, x: CGFloat, width: CGFloat) {
+    private static func drawDetailColumn(
+        _ entry: PanelDetailEntry,
+        x: CGFloat,
+        width: CGFloat,
+        quotaMode: MenuBarQuotaMode = .remaining
+    ) {
         let padding = TouchBarMetrics.detailCellHorizontalPadding
         let innerX = x + padding
         let innerWidth = max(20, width - padding * 2)
+        let displayValue: String
+        if entry.isQuotaValue, quotaMode == .used, let used = entry.usedPercent {
+            displayValue = UsageFormatting.percentLabel(UsageFormatting.clamp(used))
+        } else {
+            displayValue = entry.value
+        }
         let valueColor = entry.usedPercent != nil
             ? TouchBarPalette.quotaTextColor(usedPercent: entry.usedPercent)
             : TouchBarPalette.primaryText
@@ -229,7 +249,7 @@ enum TouchBarPanelRenderer {
                 lineBreakMode: .byTruncatingTail
             )
             drawText(
-                entry.value,
+                displayValue,
                 in: NSRect(x: innerX, y: 15.0, width: innerWidth, height: 14.8),
                 font: TouchBarTypography.detailValue,
                 color: valueColor,
@@ -238,7 +258,7 @@ enum TouchBarPanelRenderer {
             )
         } else {
             let measuredValueWidth = ceil(
-                (entry.value as NSString).size(withAttributes: [.font: TouchBarTypography.detailValue]).width
+                (displayValue as NSString).size(withAttributes: [.font: TouchBarTypography.detailValue]).width
             )
             let valueWidth = min(innerWidth * 0.56, max(24, measuredValueWidth + 2))
             let titleWidth = max(14, innerWidth - valueWidth - 4)
@@ -252,7 +272,7 @@ enum TouchBarPanelRenderer {
                 lineBreakMode: .byTruncatingTail
             )
             drawText(
-                entry.value,
+                displayValue,
                 in: NSRect(x: innerX + innerWidth - valueWidth, y: 0.5, width: valueWidth, height: 14.5),
                 font: TouchBarTypography.detailValue,
                 color: valueColor,
@@ -525,7 +545,7 @@ enum TouchBarPanelRenderer {
 
     // MARK: - Row Content Rendering
 
-    private static func drawRow(_ row: PanelRowContent, y: CGFloat, accent: HarnessAccent) {
+    private static func drawRow(_ row: PanelRowContent, y: CGFloat, accent: HarnessAccent, quotaMode: MenuBarQuotaMode = .remaining) {
         switch row {
         case let .quotaBar(label, usedPercent, resetsAt, valueOverride):
             drawText(
@@ -536,16 +556,26 @@ enum TouchBarPanelRenderer {
                 alignment: .left,
                 lineBreakMode: .byClipping
             )
-            let paceExpected = UsageFormatting.windowDurationSeconds(forLabel: label).flatMap { seconds in
-                UsageFormatting.quotaPace(usedPercent: usedPercent, resetsAt: resetsAt, windowSeconds: seconds)?.expectedRemainingPercent
+            let paceExpectedUsed: Double?
+            if quotaMode == .used {
+                paceExpectedUsed = UsageFormatting.windowDurationSeconds(forLabel: label).flatMap { seconds in
+                    UsageFormatting.quotaPace(usedPercent: usedPercent, resetsAt: resetsAt, windowSeconds: seconds)
+                        .map { UsageFormatting.clamp(100.0 - $0.expectedRemainingPercent) }
+                }
+            } else {
+                paceExpectedUsed = nil
             }
             drawSegmentedBar(
                 x: TouchBarMetrics.barX,
                 y: y + TouchBarMetrics.barVerticalOffset,
                 usedPercent: usedPercent,
-                paceExpectedRemaining: paceExpected
+                quotaMode: quotaMode,
+                paceExpectedFill: paceExpectedUsed
             )
-            let valueText = valueOverride ?? UsageFormatting.balanceLabel(usedPercent: usedPercent)
+            let defaultValueText = quotaMode == .used
+                ? UsageFormatting.percentLabel(usedPercent.map { UsageFormatting.clamp($0) })
+                : UsageFormatting.balanceLabel(usedPercent: usedPercent)
+            let valueText = valueOverride ?? defaultValueText
             let valueColor = valueOverride != nil
                 ? TouchBarPalette.primaryText
                 : TouchBarPalette.quotaTextColor(usedPercent: usedPercent)
@@ -662,9 +692,13 @@ enum TouchBarPanelRenderer {
         x: CGFloat,
         y: CGFloat,
         usedPercent: Double?,
-        paceExpectedRemaining: Double? = nil
+        quotaMode: MenuBarQuotaMode = .remaining,
+        paceExpectedFill: Double? = nil
     ) {
         let remaining = UsageFormatting.remainingPercent(usedPercent: usedPercent) ?? 0
+        let fillPercent = quotaMode == .used
+            ? (usedPercent.map { UsageFormatting.clamp($0) } ?? 0)
+            : remaining
         let segments = TouchBarMetrics.segmentCount
         let segW = TouchBarMetrics.segmentWidth
         let segH = TouchBarMetrics.segmentHeight
@@ -689,12 +723,12 @@ enum TouchBarPanelRenderer {
             let start = Double(index) * segmentValue
             let end = Double(index + 1) * segmentValue
             let fillRatio: Double
-            if remaining <= start {
+            if fillPercent <= start {
                 fillRatio = 0
-            } else if remaining >= end {
+            } else if fillPercent >= end {
                 fillRatio = 1
             } else {
-                fillRatio = (remaining - start) / segmentValue
+                fillRatio = (fillPercent - start) / segmentValue
             }
             guard fillRatio > 0 else { continue }
 
@@ -728,7 +762,7 @@ enum TouchBarPanelRenderer {
             NSGraphicsContext.restoreGraphicsState()
         }
 
-        if hasValue, let expected = paceExpectedRemaining, expected > 1, expected < 99 {
+        if hasValue, let expected = paceExpectedFill, expected > 1, expected < 99 {
             let totalWidth = CGFloat(segments) * segW + CGFloat(segments - 1) * gap
             let markerX = x + totalWidth * CGFloat(expected / 100.0)
             let shadowRect = NSRect(x: markerX - 1.3, y: y - 1.4, width: 2.6, height: segH + 2.8)

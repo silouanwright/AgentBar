@@ -88,17 +88,20 @@ public struct PanelDetailEntry: Equatable {
     public let value: String
     public let subtitle: String
     public let usedPercent: Double?
+    public let isQuotaValue: Bool
 
-    public init(title: String, value: String, subtitle: String = "", usedPercent: Double? = nil) {
+    public init(title: String, value: String, subtitle: String = "", usedPercent: Double? = nil, isQuotaValue: Bool = false) {
         self.title = title
         self.value = value
         self.subtitle = subtitle
         self.usedPercent = usedPercent
+        self.isQuotaValue = isQuotaValue
     }
 
     static func quota(_ title: String, _ quota: ZCodeQuota?, now: Int = Int(Date().timeIntervalSince1970)) -> Self {
         Self(title: title, value: UsageFormatting.balanceLabel(usedPercent: quota?.usedPercent),
-             subtitle: quota?.resetsAt.map { UsageFormatting.countdownLabel($0, now: now) } ?? "", usedPercent: quota?.usedPercent)
+             subtitle: quota?.resetsAt.map { UsageFormatting.countdownLabel($0, now: now) } ?? "",
+             usedPercent: quota?.usedPercent, isQuotaValue: true)
     }
 }
 
@@ -120,6 +123,7 @@ public struct TouchBarPanelModel: Equatable {
     public let effortBadge: String?
     public let evidenceLabel: String?
     public let switchboard: [SwitchboardEntry]
+    public let quotaMode: MenuBarQuotaMode
 
     public init(
         harness: HarnessID, title: String, subtitleTag: String? = nil, accent: HarnessAccent,
@@ -127,7 +131,8 @@ public struct TouchBarPanelModel: Equatable {
         details: [PanelDetailEntry] = [], detailSummary1: String, detailSummary2: String,
         health: PanelHealth, statusMessage: String? = nil, updatedAt: Int? = nil,
         effortBadge: String? = nil, evidenceLabel: String? = nil,
-        switchboard: [SwitchboardEntry] = []
+        switchboard: [SwitchboardEntry] = [],
+        quotaMode: MenuBarQuotaMode = .remaining
     ) {
         self.harness = harness
         self.title = title
@@ -146,16 +151,22 @@ public struct TouchBarPanelModel: Equatable {
         self.effortBadge = effortBadge
         self.evidenceLabel = evidenceLabel
         self.switchboard = switchboard
+        self.quotaMode = quotaMode
     }
 
-    public func withSwitchboard(_ entries: [SwitchboardEntry]) -> TouchBarPanelModel {
+    public func withSwitchboard(_ entries: [SwitchboardEntry], quotaMode: MenuBarQuotaMode? = nil) -> TouchBarPanelModel {
         TouchBarPanelModel(
             harness: harness, title: title, subtitleTag: subtitleTag, accent: accent,
             row1: row1, row2: row2, summaryRow1: summaryRow1, summaryRow2: summaryRow2,
             details: details, detailSummary1: detailSummary1, detailSummary2: detailSummary2,
             health: health, statusMessage: statusMessage, updatedAt: updatedAt,
-            effortBadge: effortBadge, evidenceLabel: evidenceLabel, switchboard: entries
+            effortBadge: effortBadge, evidenceLabel: evidenceLabel,
+            switchboard: entries, quotaMode: quotaMode ?? self.quotaMode
         )
+    }
+
+    public func withQuotaMode(_ mode: MenuBarQuotaMode) -> TouchBarPanelModel {
+        withSwitchboard(switchboard, quotaMode: mode)
     }
 
     public func activePaceEntry(now: Int = Int(Date().timeIntervalSince1970)) -> PanelDetailEntry {
