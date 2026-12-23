@@ -1311,7 +1311,7 @@ extension MultiHarnessCoreHarness {
         let invalid = Data(#"{"five_hour":{"utilization":100}}"#.utf8)
         try simpleCache(key: "1/0/" + key, body: plain, status: "200 OK", file: "plain_0", modified: now - 15)
         try simpleCache(key: "1/0/" + key, body: gzip, status: "200 OK", file: "usage_0", modified: now - 10)
-        try simpleCache(key: key + "?leaky=1", body: invalid,
+        try simpleCache(key: key + "/extra", body: invalid,
                         status: "200 OK", file: "badkey_0", modified: now - 1)
         try simpleCache(key: key, body: invalid,
                         status: "401 Unauthorized", file: "badstatus_0", modified: now - 1)
@@ -1336,6 +1336,35 @@ extension MultiHarnessCoreHarness {
         try writeCode(account: "another-account", fetchedAt: now)
         let mismatch = await store.refreshLocal()
         precondition(mismatch.sevenDay == nil && mismatch.quotaSource == "claude-desktop-cache")
+        let zstdDesktop = home.appendingPathComponent("Cache_Data_zstd")
+        try FileManager.default.createDirectory(at: zstdDesktop, withIntermediateDirectories: true)
+        let zstdBody = Data(base64Encoded: "KLUv/QRYbQIAFAR7ImZpdmVfaG91ciI6eyJ1dGlsaXphdGlvbiI6MjQsX3ByZWNpc2UiOjIzLjN9LCJzZXZlbl9kYXk5Njk1LjJ9fQMAoMZ2NY+Jm3lnpCbR")!
+        let zstdPath = zstdDesktop.appendingPathComponent("zstd_usage_0")
+        do {
+            func le<T: FixedWidthInteger>(_ value: T) -> Data {
+                var copy = value.littleEndian
+                return withUnsafeBytes(of: &copy) { Data($0) }
+            }
+            func eof(_ streamSize: Int) -> Data {
+                le(UInt64(0xf4fa6f45970d41d8)) + Data(count: 8) + le(UInt32(streamSize)) + Data(count: 4)
+            }
+            let keyBytes = Data(("1/0/" + key + "?via=plan&pace=1").utf8)
+            let header = le(UInt64(0xfcfb6d1ba7725c30)) + le(UInt32(9)) + le(UInt32(keyBytes.count)) + Data(count: 8)
+            let metadata = Data("HTTP/1.1 200 OK\0".utf8)
+            try (header + keyBytes + zstdBody + eof(0) + metadata + eof(metadata.count)).write(to: zstdPath)
+            try setModified(zstdPath, seconds: now - 5)
+        }
+        let zstdStore = ClaudeUsageStore(projectsRoot: log.deletingLastPathComponent(),
+                                         cacheDirectory: home.appendingPathComponent("zstd-cache"),
+                                         usageCacheURL: home.appendingPathComponent("missing.json"),
+                                         desktopCacheURL: zstdDesktop)
+        let zstdSnapshot = await zstdStore.refreshLocal()
+        if FileManager.default.isExecutableFile(atPath: "/opt/homebrew/bin/zstd")
+            || FileManager.default.isExecutableFile(atPath: "/usr/local/bin/zstd")
+            || FileManager.default.isExecutableFile(atPath: "/usr/bin/zstd") {
+            precondition(zstdSnapshot.fiveHour?.usedPercent == 23.3 && zstdSnapshot.sevenDay?.usedPercent == 95.2)
+            precondition(zstdSnapshot.quotaSource == "claude-desktop-cache")
+        }
         let fallback = SubscriptionPanelComposer.compose(harness: .claude, signal: nil, pools: SubscriptionPoolSnapshots())
         precondition(fallback.route.pool == .claudeOfficial)
         guard case .metricBar(label: "今日", _, _, _) = fallback.model.row1,

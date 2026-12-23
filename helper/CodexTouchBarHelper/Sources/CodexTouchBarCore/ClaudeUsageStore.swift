@@ -1,3 +1,4 @@
+import Compression
 import Darwin
 import Foundation
 import zlib
@@ -443,11 +444,13 @@ public actor ClaudeUsageStore {
 private struct ClaudeLocalQuotaReader {
     struct Window: Decodable {
         let utilization: Double
+        let utilization_precise: Double?
         let resets_at: String?
 
         var quota: ZCodeQuota? {
-            guard utilization.isFinite, (0...100).contains(utilization) else { return nil }
-            return ZCodeQuota(usedPercent: utilization, resetsAt: zcodeISOSeconds(resets_at))
+            let value = utilization_precise ?? utilization
+            guard value.isFinite, (0...100).contains(value) else { return nil }
+            return ZCodeQuota(usedPercent: value, resetsAt: zcodeISOSeconds(resets_at))
         }
     }
 
@@ -455,6 +458,7 @@ private struct ClaudeLocalQuotaReader {
         let kind: String?
         let model: String?
         let utilization: Double?
+        let utilization_precise: Double?
         let resets_at: String?
     }
 
@@ -471,7 +475,7 @@ private struct ClaudeLocalQuotaReader {
             guard let limit = limits?.first(where: {
                 $0.kind == "weekly_scoped" && $0.model?.lowercased().contains(model) == true
             }), let utilization = limit.utilization else { return nil }
-            return Window(utilization: utilization, resets_at: limit.resets_at).quota
+            return Window(utilization: utilization, utilization_precise: limit.utilization_precise, resets_at: limit.resets_at).quota
         }
     }
 
@@ -523,7 +527,7 @@ private struct ClaudeLocalQuotaReader {
             let urls = (try? FileManager.default.contentsOfDirectory(at: desktopURL, includingPropertiesForKeys: nil)) ?? []
             let candidates = urls.filter { $0.lastPathComponent.hasSuffix("_0") }.compactMap(FileVersion.init)
                 .filter { $0.size <= Self.maxEntry && now.timeIntervalSince($0.modified) < 7 * 86400 }
-                .sorted { ($0.modified, $0.url.path) > ($1.modified, $1.url.path) }.prefix(200)
+                .sorted { ($0.modified, $0.url.path) > ($1.modified, $1.url.path) }.prefix(400)
             if candidates.elementsEqual(desktopVersions) == false {
                 desktopVersions = Array(candidates)
                 desktopSamples = candidates.compactMap(Self.readDesktop)
@@ -596,7 +600,7 @@ private struct ClaudeLocalQuotaReader {
               let key = String(data: bytes, encoding: .utf8) else { return nil }
         let prefix = #"^[01]/[0-9]+/(?:_dk_.* )?"#
         let url = key.replacingOccurrences(of: prefix, with: "", options: .regularExpression)
-        guard url.range(of: #"^https://claude\.ai/api/organizations/[A-Za-z0-9-]+/usage\z"#,
+        guard url.range(of: #"^https://claude\.ai/api/organizations/[A-Za-z0-9-]+/usage(?:\?[^#\s]*)?\z"#,
                         options: .regularExpression) != nil else { return nil }
 
         // Chromium stores the response body in stream 1, followed by stream 0 metadata.
@@ -613,9 +617,70 @@ private struct ClaudeLocalQuotaReader {
               statusPrefix.dropFirst(codeStart + 1).starts(with: Data("200".utf8)),
               [0, 13, 32].contains(statusPrefix.dropFirst(codeStart + 4).first ?? 0),
               let body = read(bodyEnd - bodyStart, at: bodyStart) else { return nil }
-        guard let usage = (try? JSONDecoder().decode(Usage.self, from: body))
-            ?? Self.inflate(body).flatMap({ try? JSONDecoder().decode(Usage.self, from: $0) }) else { return nil }
+        guard let usage = Self.decodeUsageBody(body) else { return nil }
         return Sample(usage: usage, date: Int(file.modified.timeIntervalSince1970), source: "claude-desktop-cache")
+    }
+
+    private static func decodeUsageBody(_ body: Data) -> Usage? {
+        let decoder = JSONDecoder()
+        if let usage = try? decoder.decode(Usage.self, from: body) {
+            return usage
+        }
+        if body.starts(with: [0x28, 0xb5, 0x2f, 0xfd]),
+           let decoded = decompressZstd(body),
+           let usage = try? decoder.decode(Usage.self, from: decoded) {
+            return usage
+        }
+        if let decoded = inflate(body),
+           let usage = try? decoder.decode(Usage.self, from: decoded) {
+            return usage
+        }
+        if let decoded = decompressBrotli(body),
+           let usage = try? decoder.decode(Usage.self, from: decoded) {
+            return usage
+        }
+        return nil
+    }
+
+    private static func decompressZstd(_ data: Data) -> Data? {
+        let candidates = ["/opt/homebrew/bin/zstd", "/usr/local/bin/zstd", "/usr/bin/zstd"]
+        guard let binary = candidates.first(where: FileManager.default.isExecutableFile(atPath:)) else { return nil }
+        let process = Process()
+        let stdinPipe = Pipe()
+        let stdoutPipe = Pipe()
+        process.executableURL = URL(fileURLWithPath: binary)
+        process.arguments = ["-dc"]
+        process.standardInput = stdinPipe
+        process.standardOutput = stdoutPipe
+        process.standardError = FileHandle.nullDevice
+        do {
+            try process.run()
+        } catch {
+            return nil
+        }
+        DispatchQueue.global(qos: .utility).async {
+            try? stdinPipe.fileHandleForWriting.write(contentsOf: data)
+            try? stdinPipe.fileHandleForWriting.close()
+        }
+        let output = (try? stdoutPipe.fileHandleForReading.read(upToCount: maxEntry + 1)) ?? Data()
+        try? stdoutPipe.fileHandleForReading.close()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0, !output.isEmpty, output.count <= maxEntry else { return nil }
+        return output
+    }
+
+    private static func decompressBrotli(_ data: Data) -> Data? {
+        guard !data.isEmpty else { return nil }
+        var output = Data(count: maxEntry)
+        let decodedCount = data.withUnsafeBytes { input in
+            output.withUnsafeMutableBytes { decoded in
+                guard let src = input.bindMemory(to: UInt8.self).baseAddress,
+                      let dst = decoded.bindMemory(to: UInt8.self).baseAddress else { return 0 }
+                return compression_decode_buffer(dst, maxEntry, src, data.count, nil, COMPRESSION_BROTLI)
+            }
+        }
+        guard decodedCount > 0, decodedCount < maxEntry else { return nil }
+        return Data(output.prefix(decodedCount))
     }
 
     private static func inflate(_ data: Data) -> Data? {
