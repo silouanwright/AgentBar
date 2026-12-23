@@ -132,11 +132,15 @@ public extension UsageSnapshot {
                                            subtitle: planType ?? ""))
         }
 
+        let row2: PanelRowContent = secondary.map {
+            .quotaBar(label: UsageFormatting.windowLabel($0), usedPercent: $0.usedPercent, resetsAt: $0.resetsAt)
+        } ?? .tickets(label: AppLocalization.text(zh: "重置卡", en: "Cards"), availableCount: resetCreditsAvailable, expiresAt: resetCreditsExpiresAt)
+
         return TouchBarPanelModel(
             harness: displayTitle == "GPT" ? .zcode : .codex, title: displayTitle,
             accent: displayTitle == "GPT" ? .gptEmerald : .codexLime,
             row1: .quotaBar(label: UsageFormatting.windowLabel(primary), usedPercent: primary?.usedPercent, resetsAt: primary?.resetsAt),
-            row2: .tickets(label: AppLocalization.text(zh: "重置卡", en: "Cards"), availableCount: resetCreditsAvailable, expiresAt: resetCreditsExpiresAt),
+            row2: row2,
             summaryRow1: rows.0, summaryRow2: rows.1, details: details, detailSummary1: rows.0, detailSummary2: rows.1,
             health: health ?? (message != nil ? (source == "placeholder" ? .error : .stale)
                                : (source == "placeholder" ? .loading : .live)),

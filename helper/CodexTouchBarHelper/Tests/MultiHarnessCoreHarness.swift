@@ -563,7 +563,8 @@ struct MultiHarnessCoreHarness {
         precondition(pending && !bounded.statsReady && bounded.cumulativeTokens == 77
                      && bounded.fetchedAt == reloaded.fetchedAt)
         let loading = bounded.toPanelModel()
-        precondition(loading.health == .loading && loading.summaryRow1 == "今日 …" && loading.summaryRow2 == "累计 …")
+        precondition(loading.health == .loading && loading.summaryRow1 == "昨日 …" && loading.summaryRow2 == "累计 …")
+        precondition(loading.detailSummary1 == "今日 …")
         precondition(loading.details[1].value == "…")
         let encoded = try JSONEncoder().encode(bounded)
         let decoded = try JSONDecoder().decode(ClaudeUsageSnapshot.self, from: encoded)
@@ -1145,9 +1146,14 @@ struct MultiHarnessCoreHarness {
         let panel = codex.toPanelModel()
         precondition(panel.harness == .codex && panel.accent == .codexLime)
         precondition(panel.row1 == .quotaBar(label: "5小时", usedPercent: 12, resetsAt: 100))
-        precondition(panel.row2 == .tickets(label: "重置卡", availableCount: 2, expiresAt: 300))
+        precondition(panel.row2 == .quotaBar(label: "1周", usedPercent: 25, resetsAt: 200))
         precondition(panel.summaryRow1 == "昨日 7" && panel.summaryRow2 == "累计 99")
         precondition(panel.details.count == 4 && panel.details.last?.subtitle == "plus")
+        let noSecondary = UsageSnapshot(primary: LimitWindow(name: "primary", usedPercent: 12, windowMinutes: 300, resetsAt: 100),
+                                        secondary: nil, contextWindow: nil, totalTokens: nil, lastTokens: nil, yesterdayTokens: 7,
+                                        cumulativeTokens: 99, inputTokens: nil, outputTokens: nil, planType: nil,
+                                        source: "official", fetchedAt: 90, resetCreditsAvailable: 2, resetCreditsExpiresAt: 300)
+        precondition(noSecondary.toPanelModel().row2 == .tickets(label: "重置卡", availableCount: 2, expiresAt: 300))
         precondition(codex.toPanelModel(displayTitle: "GPT", health: .stale, statusMessage: "cached").accent == .gptEmerald)
         precondition(UsageSnapshot.placeholder.toPanelModel().details.isEmpty)
         var zcode = ZCodeUsageSnapshot(provider: .go, glmPrimary: ZCodeQuota(usedPercent: 12),
@@ -1171,10 +1177,14 @@ struct MultiHarnessCoreHarness {
 extension MultiHarnessCoreHarness {
     static func testNativeAntigravity(_ root: URL) async throws {
         precondition(AntigravityUsageStore.quotaRPCRequests.elementsEqual([
+            ("RetrieveUserQuotaSummary", #"{"forceRefresh":false}"#),
+            ("GetUserStatus", #"{"metadata":{"ideName":"antigravity"}}"#)
+        ], by: ==), "Background RPC must prefer cached quota without forcing upstream refresh")
+        precondition(AntigravityUsageStore.quotaRPCRequests(forceRefresh: true).elementsEqual([
             ("RetrieveUserQuotaSummary", #"{"forceRefresh":true}"#),
             ("RetrieveUserQuotaSummary", #"{"forceRefresh":false}"#),
             ("GetUserStatus", #"{"metadata":{"ideName":"antigravity"}}"#)
-        ], by: ==), "RPC must request fresh quota before trying cached quota and user status")
+        ], by: ==), "Explicit force refresh must try fresh quota before cached quota and user status")
 
         let daemonRoot = root.appendingPathComponent("native/daemon")
         let hub = daemonRoot.appendingPathComponent("hub_fixture.json")
@@ -1241,6 +1251,16 @@ extension MultiHarnessCoreHarness {
         precondition(throttled.thirdPartyWeekly == nil && throttled.gemini5h == nil)
         precondition(throttled.geminiWeekly?.usedPercent == 75 && throttled.quotaUpdatedAt == now + 1201)
         precondition(throttled.quotaSource == "agy-cli")
+        _ = await store.refreshNativeQuotas(force: false, clock: { (now + 1350, 1550) }, readCLI: {
+            preconditionFailure("Background CLI fallback must enforce 300s cooldown")
+        })
+        var forcedCLICalls = 0
+        _ = await store.refreshNativeQuotas(force: true, clock: { (now + 1350, 1550) }, readCLI: {
+            forcedCLICalls += 1
+            return partial
+        })
+        precondition(forcedCLICalls == 1, "Manual force refresh should allow CLI retry after 60s")
+        precondition(UsageFormatting.shortModelName("gemini-4-neon-high") == "gemini-4-neon")
         for (suffix, effort) in [("high", "high"), ("xhigh", "xhigh"), ("max", "max"), ("extra-low", "low"), ("extra", "xhigh")] {
             precondition(AntigravityUsageStore.modelEffort("gemini-pro-" + suffix) == effort)
         }
@@ -1475,7 +1495,7 @@ extension MultiHarnessCoreHarness {
         let now = Date()
         let todayKey = dayKey(for: now)
         let yesterdayKey = Calendar.current.date(byAdding: .day, value: -1, to: now).map { dayKey(for: $0) }!
-        let store = RemoteSSHStatsStore(sshWindowsURL: sshWindows, cacheDirectory: dir) { host in
+        let store = RemoteSSHStatsStore(sshWindowsURL: sshWindows, cacheDirectory: dir) { host, _ in
             if host == "omarchy" {
                 return RemoteHostStats(
                     host: host,
@@ -1487,7 +1507,7 @@ extension MultiHarnessCoreHarness {
             }
             return nil
         }
-        let first = await store.refresh(configuredHosts: ["buildbox"], force: true)
+        let first = await store.refresh(configuredHosts: ["buildbox"], harnesses: [.antigravity, .claude, .codex], force: true)
         let agyDelta = first.delta(for: .antigravity, at: now)
         precondition(agyDelta.todayTokens == 5_000_000 && agyDelta.yesterdayTokens == 2_000_000 && agyDelta.cumulativeTokens == 9_000_000)
 
@@ -1499,6 +1519,15 @@ extension MultiHarnessCoreHarness {
         precondition(mergedAgy.todayTokens == 5_300_000 && mergedAgy.cumulativeTokens == 63_000_000)
         precondition(agy.todayTokens == 300_000)
 
+        let accountCodex = UsageSnapshot(primary: nil, secondary: nil, contextWindow: nil, totalTokens: nil, lastTokens: nil,
+                                         yesterdayTokens: 100_000, cumulativeTokens: 5_000_000, inputTokens: nil, outputTokens: nil,
+                                         tokenUsageSource: "account", planType: nil, source: "app-server", fetchedAt: 1)
+        precondition(accountCodex.mergingRemoteStats(first.delta(for: .codex, at: now)).cumulativeTokens == 5_000_000)
+        let localCodex = UsageSnapshot(primary: nil, secondary: nil, contextWindow: nil, totalTokens: nil, lastTokens: nil,
+                                       yesterdayTokens: 100_000, cumulativeTokens: 5_000_000, inputTokens: nil, outputTokens: nil,
+                                       tokenUsageSource: "local", planType: nil, source: "local", fetchedAt: 1)
+        precondition(localCodex.mergingRemoteStats(first.delta(for: .codex, at: now)).cumulativeTokens == 6_200_000)
+
         var claude = ClaudeUsageSnapshot()
         claude.todayTokens = 50_000
         claude.todayMessages = 3
@@ -1506,13 +1535,13 @@ extension MultiHarnessCoreHarness {
         let mergedClaude = claude.mergingRemoteStats(first.delta(for: .claude, at: now))
         precondition(mergedClaude.todayTokens == 150_000 && mergedClaude.todayMessages == 10 && mergedClaude.cumulativeTokens == 500_000)
 
-        let offlineStore = RemoteSSHStatsStore(sshWindowsURL: sshWindows, cacheDirectory: dir) { _ in nil }
-        let offline = await offlineStore.refresh(configuredHosts: [], force: true)
+        let offlineStore = RemoteSSHStatsStore(sshWindowsURL: sshWindows, cacheDirectory: dir) { _, _ in nil }
+        let offline = await offlineStore.refresh(configuredHosts: [], harnesses: [.antigravity], force: true)
         precondition(offline.delta(for: .antigravity, at: now).todayTokens == 5_000_000)
 
         let cfgURL = dir.appendingPathComponent("config.json")
         var cfg = HarnessConfig.load(from: cfgURL, environment: [:])
-        precondition(cfg.includeRemoteSSH && cfg.remoteHosts.isEmpty)
+        precondition(cfg.includeRemoteSSH && cfg.remoteHosts.isEmpty && cfg.remoteHarnesses == [.antigravity, .codex])
         cfg.includeRemoteSSH = false
         try cfg.save(to: cfgURL)
         precondition(!HarnessConfig.load(from: cfgURL, environment: [:]).includeRemoteSSH)

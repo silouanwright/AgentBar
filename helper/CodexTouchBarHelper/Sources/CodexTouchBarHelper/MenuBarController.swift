@@ -18,6 +18,7 @@ struct MenuBarStatus: Equatable {
     let language: AppLanguage
     let includeRemoteSSH: Bool
     let remoteHostCount: Int
+    let enabledHarnesses: [HarnessID]
 
     init(
         activeFrontmost: HarnessID?,
@@ -29,7 +30,8 @@ struct MenuBarStatus: Equatable {
         menuBarQuotaMode: MenuBarQuotaMode = .remaining,
         language: AppLanguage = .auto,
         includeRemoteSSH: Bool = true,
-        remoteHostCount: Int = 0
+        remoteHostCount: Int = 0,
+        enabledHarnesses: [HarnessID] = HarnessID.allCases
     ) {
         self.activeFrontmost = activeFrontmost
         self.lockedHarness = lockedHarness
@@ -41,6 +43,7 @@ struct MenuBarStatus: Equatable {
         self.language = language
         self.includeRemoteSSH = includeRemoteSSH
         self.remoteHostCount = remoteHostCount
+        self.enabledHarnesses = enabledHarnesses
     }
 }
 
@@ -223,7 +226,8 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         menu.addItem(autoItem)
 
         let now = Int(Date().timeIntervalSince1970)
-        for harness in HarnessID.allCases {
+        let visibleHarnesses = currentStatus.enabledHarnesses.isEmpty ? HarnessID.allCases : currentStatus.enabledHarnesses
+        for harness in visibleHarnesses {
             let entry = currentStatus.harnessHealth[harness]
             let subtitle = Self.healthSubtitle(for: entry, now: now)
             let title = "\(Self.displayName(for: harness))  ·  \(subtitle)"
@@ -313,15 +317,17 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         refreshItem.target = self
         menu.addItem(refreshItem)
 
-        let axTitle = currentStatus.accessibilityTrusted
-            ? AppLocalization.text(zh: "ZCode 选型秒切（辅助功能）：已授权", en: "ZCode Live Model Switch (Accessibility): Granted")
-            : AppLocalization.text(zh: "ZCode 选型秒切（辅助功能）：未授权（仅免发消息需要）", en: "ZCode Live Model Switch (Accessibility): Not Granted (optional)")
-        let axItem = NSMenuItem(title: axTitle, action: #selector(triggerAccessibilitySettings), keyEquivalent: "")
-        axItem.target = self
-        axItem.image = Self.makeDotImage(
-            color: currentStatus.accessibilityTrusted ? NSColor.systemGreen : NSColor.systemOrange
-        )
-        menu.addItem(axItem)
+        if visibleHarnesses.contains(.zcode) {
+            let axTitle = currentStatus.accessibilityTrusted
+                ? AppLocalization.text(zh: "ZCode 选型秒切（辅助功能）：已授权", en: "ZCode Live Model Switch (Accessibility): Granted")
+                : AppLocalization.text(zh: "ZCode 选型秒切（辅助功能）：未授权（仅免发消息需要）", en: "ZCode Live Model Switch (Accessibility): Not Granted (optional)")
+            let axItem = NSMenuItem(title: axTitle, action: #selector(triggerAccessibilitySettings), keyEquivalent: "")
+            axItem.target = self
+            axItem.image = Self.makeDotImage(
+                color: currentStatus.accessibilityTrusted ? NSColor.systemGreen : NSColor.systemOrange
+            )
+            menu.addItem(axItem)
+        }
 
         let logsItem = NSMenuItem(title: AppLocalization.text(zh: "打开日志目录…", en: "Open Logs Folder…"), action: #selector(triggerOpenLogs), keyEquivalent: "")
         logsItem.target = self

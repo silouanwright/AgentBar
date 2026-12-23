@@ -602,7 +602,7 @@ struct TouchBarUIHarness {
             menuBarQuotaMode: .remaining
         ))
         let staleAttr = menuBar.statusBarAttributedTitle
-        precondition(staleAttr?.string == "Codex 22%", "expected Codex 22%, got \(String(describing: staleAttr?.string))")
+        precondition(staleAttr?.string == "Codex 22%·82%", "expected Codex 22%·82%, got \(String(describing: staleAttr?.string))")
         precondition((staleAttr?.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor) == .secondaryLabelColor)
 
         // Toggle off -> nil / icon-only
@@ -763,6 +763,22 @@ struct TouchBarUIHarness {
                 target.perform(action, with: remoteItem)
             }
             precondition(toggledRemoteSSH == [false])
+
+            enMenuBar.update(status: MenuBarStatus(
+                activeFrontmost: .antigravity,
+                lockedHarness: nil,
+                displayedModel: enAgyModel,
+                accessibilityTrusted: false,
+                harnessHealth: [.antigravity: MenuBarHarnessEntry(health: .live, detail: nil, updatedAt: now)],
+                language: .en,
+                includeRemoteSSH: true,
+                remoteHostCount: 1,
+                enabledHarnesses: [.antigravity, .claude, .codex]
+            ))
+            precondition(!enMenuBar.menuItems.contains(where: { $0.title.contains("ZCode") }),
+                         "ZCode items should be hidden when ZCode is disabled")
+            precondition(!enMenuBar.menuItems.contains(where: { $0.title.contains("DeepSeek") }),
+                         "Disabled harnesses should be hidden from Menu Bar")
         }
 
         print("Native AppKit multi-harness rendering & MenuBar smoke: PASS (16 @2x PNGs written to \(directory.path))")

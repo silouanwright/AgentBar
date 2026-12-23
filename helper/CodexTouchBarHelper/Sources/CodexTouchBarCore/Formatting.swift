@@ -47,7 +47,11 @@ public enum UsageFormatting {
     public static func shortModelName(_ raw: String?) -> String {
         guard let raw, !raw.isEmpty else { return "--" }
         let name = raw.split(separator: "/").last.map(String.init) ?? raw
-        let stripped = name.replacingOccurrences(of: "^claude-|-?[0-9]{8}$", with: "", options: .regularExpression)
+        let stripped = name.replacingOccurrences(
+            of: "^claude-|-?[0-9]{8}$|-(?:extra-low|xhigh|extra|max|high|medium|low)$",
+            with: "",
+            options: [.regularExpression, .caseInsensitive]
+        )
         return stripped.replacingOccurrences(of: #"^(opus|sonnet|haiku)-(\d+)-(\d+)$"#,
                                              with: "$1-$2.$3", options: .regularExpression)
     }

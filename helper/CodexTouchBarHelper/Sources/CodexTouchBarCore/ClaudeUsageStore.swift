@@ -46,6 +46,7 @@ public struct ClaudeUsageSnapshot: Codable, Equatable {
         let todayCount = statsReady ? UsageFormatting.tokenCount(todayTokens) : "…"
         let yesterdayCount = statsReady ? UsageFormatting.tokenCount(yesterdayTokens) : "…"
         let today = AppLocalization.text(zh: "今日 ", en: "Today ") + todayCount
+        let yesterday = AppLocalization.text(zh: "昨日 ", en: "Yest ") + yesterdayCount
         let cumulative = AppLocalization.text(zh: "累计 ", en: "Total ") + (statsReady ? UsageFormatting.tokenCount(cumulativeTokens) : "…")
         let messages = todayMessages.map { AppLocalization.text(zh: "\($0)次", en: "\($0) msgs") } ?? "--"
         let cache = UsageFormatting.percentLabel(cacheHitRatio.map { $0 * 100 })
@@ -58,7 +59,7 @@ public struct ClaudeUsageSnapshot: Codable, Equatable {
             harness: .claude, title: "Claude", accent: .claudeTerracotta,
             row1: .metricBar(label: AppLocalization.text(zh: "今日", en: "Today"), fillRatio: statsReady ? todayRatio : nil, primaryText: todayCount, secondaryText: messages),
             row2: .metricBar(label: AppLocalization.text(zh: "模型", en: "Model"), fillRatio: cacheHitRatio, primaryText: model, secondaryText: AppLocalization.text(zh: "缓存 ", en: "Cache ") + cache),
-            summaryRow1: today, summaryRow2: cumulative,
+            summaryRow1: yesterday, summaryRow2: cumulative,
             details: [
                 PanelDetailEntry(title: AppLocalization.text(zh: "今日Token", en: "Today"), value: todayCount),
                 PanelDetailEntry(title: AppLocalization.text(zh: "昨日Token", en: "Yesterday"), value: yesterdayCount),
@@ -164,6 +165,8 @@ public actor ClaudeUsageStore {
         let rootPath: String
         var files: [String: Cursor] = [:]
         var messages: [String: Message] = [:]
+        var archivedDaily: [String: Int]? = nil
+        var archivedTotal: Int? = nil
         var latestAssistantModel: ModelObservation?
     }
 
@@ -242,7 +245,8 @@ public actor ClaudeUsageStore {
         if hadReadError { snapshot.error = "Claude log unavailable" }
         let day = dayKey(for: now)
         let needsRender = renderedDay != day
-        if needsRender, snapshot.error == nil || !cache.messages.isEmpty {
+        if needsRender, snapshot.error == nil || !cache.messages.isEmpty || (cache.archivedTotal ?? 0) > 0 {
+            compactMessages(at: now)
             updateStats(at: now)
             renderedDay = day
         }
@@ -367,17 +371,43 @@ public actor ClaudeUsageStore {
         }
     }
 
+    private func compactMessages(at now: Date) {
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: now)
+        guard let cutoff = calendar.date(byAdding: .day, value: -1, to: today) else { return }
+        var archivedDaily = cache.archivedDaily ?? [:]
+        var archivedTotal = cache.archivedTotal ?? 0
+        var pruned = false
+        for (id, message) in cache.messages where message.firstSeen < cutoff {
+            let day = dayKey(for: message.firstSeen, calendar: calendar)
+            archivedDaily[day] = addingCounts(archivedDaily[day, default: 0], message.total)
+            archivedTotal = addingCounts(archivedTotal, message.total)
+            if let time = message.modelSeen, let model = message.model,
+               cache.latestAssistantModel.map({ (time, model) > ($0.time, $0.model) }) ?? true {
+                cache.latestAssistantModel = ModelObservation(time: time, model: model)
+            }
+            cache.messages.removeValue(forKey: id)
+            pruned = true
+        }
+        if pruned {
+            cache.archivedDaily = archivedDaily
+            cache.archivedTotal = archivedTotal
+            dirty = true
+        }
+    }
+
     private func updateStats(at now: Date) {
         let calendar = Calendar.current
         let today = calendar.startOfDay(for: now)
         let yesterday = calendar.date(byAdding: .day, value: -1, to: today) ?? today
+        let yesterdayKey = dayKey(for: yesterday, calendar: calendar)
         var todayTokens = 0
-        var yesterdayTokens = 0
-        var cumulativeTokens = 0
+        var yesterdayTokens = cache.archivedDaily?[yesterdayKey] ?? 0
+        var cumulativeTokens = cache.archivedTotal ?? 0
         var todayMessages = 0
         var cachedInput = 0.0
         var totalInput = 0.0
-        var latestModel: (Date, String)?
+        var latestModel: (Date, String)? = cache.latestAssistantModel.map { ($0.time, $0.model) }
         for message in cache.messages.values {
             cumulativeTokens = addingCounts(cumulativeTokens, message.total)
             if message.firstSeen >= today {

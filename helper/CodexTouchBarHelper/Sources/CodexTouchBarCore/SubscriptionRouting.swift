@@ -440,6 +440,7 @@ public enum SubscriptionPanelComposer {
         var row2: PanelRowContent = .quota(AppLocalization.text(zh: "1周", en: "1w"), nil)
         var details = harness == .opencode ? Array(local.details.dropFirst(3)) : local.details
         if harness == .zcode { details = [] }
+        var summary1 = local.summaryRow1
         var summary2 = local.summaryRow2
         var health: PanelHealth = .loading
         var status: String?
@@ -499,6 +500,7 @@ public enum SubscriptionPanelComposer {
             if claude.fiveHour != nil || claude.sevenDay != nil {
                 row1 = .quota(AppLocalization.text(zh: "5小时", en: "5h"), claude.fiveHour)
                 row2 = .quota(AppLocalization.text(zh: "1周", en: "1w"), claude.sevenDay)
+                summary1 = local.detailSummary1
                 var quotas: [PanelDetailEntry] = [.quota(AppLocalization.text(zh: "5小时", en: "5h"), claude.fiveHour), .quota(AppLocalization.text(zh: "1周", en: "1w"), claude.sevenDay)]
                 if let opus = claude.sevenDayOpus { quotas.append(.quota(AppLocalization.text(zh: "Opus 周", en: "Opus 1w"), opus)) }
                 if let sonnet = claude.sevenDaySonnet { quotas.append(.quota(AppLocalization.text(zh: "Sonnet 周", en: "Sonnet 1w"), sonnet)) }
@@ -538,7 +540,7 @@ public enum SubscriptionPanelComposer {
         let title = harness == .zcode && route.pool == .codexOfficial ? "GPT" : local.title
         return (TouchBarPanelModel(
             harness: harness, title: title, subtitleTag: title == "GPT" ? nil : route.subscriptionTag,
-            accent: route.accent, row1: row1, row2: row2, summaryRow1: local.summaryRow1, summaryRow2: summary2,
+            accent: route.accent, row1: row1, row2: row2, summaryRow1: summary1, summaryRow2: summary2,
             details: details, detailSummary1: local.detailSummary1, detailSummary2: local.detailSummary2,
             health: codexHealthOverride ?? health, statusMessage: codexStatusOverride ?? status,
             updatedAt: updatedAt ?? local.updatedAt, effortBadge: signal?.effort ?? signal?.speedMode,

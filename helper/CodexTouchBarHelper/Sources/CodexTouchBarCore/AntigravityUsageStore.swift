@@ -485,23 +485,26 @@ public actor AntigravityUsageStore {
         return current
     }
 
-    public func refreshNativeQuotas() async -> AntigravityUsageSnapshot {
+    public func refreshNativeQuotas(force: Bool = false) async -> AntigravityUsageSnapshot {
         await refreshNativeQuotas(
+            force: force,
             clock: { (Int(Date().timeIntervalSince1970), ProcessInfo.processInfo.systemUptime) },
             readCLI: Self.readCLI
         )
     }
 
-    func refreshNativeQuotas(clock: () -> (seconds: Int, uptime: TimeInterval),
+    func refreshNativeQuotas(force: Bool = false,
+                             clock: () -> (seconds: Int, uptime: TimeInterval),
                              readCLI: () async -> Quotas?) async -> AntigravityUsageSnapshot {
         guard !refreshingNative else { return refreshQuotas(now: clock().seconds) }
         refreshingNative = true
         defer { refreshingNative = false }
-        var fresh = await Self.readRPC(daemonDirectories)
+        var fresh = await Self.readRPC(daemonDirectories, forceRefresh: force)
         guard !Task.isCancelled else { return refreshQuotas(now: clock().seconds) }
         if fresh == nil {
             let uptime = clock().uptime
-            if lastCLIAttempt.map({ uptime - $0 >= 60 }) ?? true {
+            let cliCooldown: TimeInterval = force ? 60 : 300
+            if lastCLIAttempt.map({ uptime - $0 >= cliCooldown }) ?? true {
                 lastCLIAttempt = uptime
                 let response = await readCLI()
                 guard !Task.isCancelled else { return refreshQuotas(now: clock().seconds) }
@@ -709,13 +712,23 @@ extension AntigravityUsageStore {
         return result.buckets.isEmpty ? nil : result
     }
 
-    static let quotaRPCRequests: [(method: String, body: String)] = [
-        ("RetrieveUserQuotaSummary", #"{"forceRefresh":true}"#),
-        ("RetrieveUserQuotaSummary", #"{"forceRefresh":false}"#),
-        ("GetUserStatus", #"{"metadata":{"ideName":"antigravity"}}"#)
-    ]
+    static let quotaRPCRequests: [(method: String, body: String)] = quotaRPCRequests(forceRefresh: false)
 
-    private static func readRPC(_ directories: [URL]) async -> Quotas? {
+    static func quotaRPCRequests(forceRefresh: Bool) -> [(method: String, body: String)] {
+        if forceRefresh {
+            return [
+                ("RetrieveUserQuotaSummary", #"{"forceRefresh":true}"#),
+                ("RetrieveUserQuotaSummary", #"{"forceRefresh":false}"#),
+                ("GetUserStatus", #"{"metadata":{"ideName":"antigravity"}}"#)
+            ]
+        }
+        return [
+            ("RetrieveUserQuotaSummary", #"{"forceRefresh":false}"#),
+            ("GetUserStatus", #"{"metadata":{"ideName":"antigravity"}}"#)
+        ]
+    }
+
+    private static func readRPC(_ directories: [URL], forceRefresh: Bool = false) async -> Quotas? {
         guard let daemon = newestDaemon(in: directories) else { return nil }
         let timeout: TimeInterval = 6
         let configuration = URLSessionConfiguration.ephemeral
@@ -726,9 +739,10 @@ extension AntigravityUsageStore {
         configuration.connectionProxyDictionary = [:]
         let session = URLSession(configuration: configuration, delegate: AntigravityLoopbackDelegate(), delegateQueue: nil)
         defer { session.invalidateAndCancel() }
+        let requests = quotaRPCRequests(forceRefresh: forceRefresh)
         for (scheme, port) in [("http", daemon.httpPort), ("https", daemon.httpsPort)] {
             guard let port, (1...65535).contains(port) else { continue }
-            for (method, body) in quotaRPCRequests {
+            for (method, body) in requests {
                 guard !Task.isCancelled, kill(daemon.pid, 0) == 0,
                       let url = URL(string: "\(scheme)://127.0.0.1:\(port)/exa.language_server_pb.LanguageServerService/\(method)")
                 else { return nil }

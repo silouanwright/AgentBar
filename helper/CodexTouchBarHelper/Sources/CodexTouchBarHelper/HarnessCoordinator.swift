@@ -176,7 +176,6 @@ final class HarnessCoordinator {
     private var antigravityPreload: Task<Void, Never>?
     private var remoteSSHSnapshot = RemoteSSHStatsSnapshot()
     private var remoteSSHTask: Task<Void, Never>?
-    private var remoteSSHTimer: Timer?
 
     init(config: HarnessConfig, configuration: UsageStoreConfiguration,
          touchBarController: TouchBarController, menuBarController: MenuBarController) {
@@ -311,23 +310,11 @@ final class HarnessCoordinator {
             }
             self.refreshRemoteSSH(force: true)
         }
-        if remoteSSHTimer == nil {
-            let timer = Timer(timeInterval: 60, repeats: true) { [weak self] _ in
-                Task { @MainActor [weak self] in
-                    self?.refreshRemoteSSH(force: false)
-                }
-            }
-            timer.tolerance = 5
-            RunLoop.main.add(timer, forMode: .common)
-            remoteSSHTimer = timer
-        }
     }
 
     private func stopRemoteSSHMonitoring() {
         remoteSSHTask?.cancel()
         remoteSSHTask = nil
-        remoteSSHTimer?.invalidate()
-        remoteSSHTimer = nil
     }
 
     private func refreshRemoteSSH(force: Bool) {
@@ -338,9 +325,10 @@ final class HarnessCoordinator {
         }
         guard remoteSSHTask == nil else { return }
         let hosts = config.remoteHosts
+        let harnesses = config.remoteHarnesses
         remoteSSHTask = Task { [weak self] in
             guard let self else { return }
-            let updated = await self.remoteSSHStore.refresh(configuredHosts: hosts, force: force)
+            let updated = await self.remoteSSHStore.refresh(configuredHosts: hosts, harnesses: harnesses, force: force)
             self.remoteSSHTask = nil
             guard !Task.isCancelled, self.config.includeRemoteSSH else { return }
             if self.remoteSSHSnapshot != updated {
@@ -493,11 +481,17 @@ final class HarnessCoordinator {
         let interval = target == .antigravity ? config.refreshIntervalSeconds : 60
         localTimer = scheduleTimer(interval: interval, generation: expected) { $0.refreshLocal() }
         remoteTimer = scheduleTimer(interval: config.refreshIntervalSeconds, generation: expected) { coordinator in
+            if coordinator.config.includeRemoteSSH {
+                coordinator.refreshRemoteSSH(force: false)
+            }
             if coordinator.remotePool == .codexOfficial, (coordinator.resetDeadline ?? .distantPast) > Date() { return }
             coordinator.refreshRemote()
         }
         refreshLocal(rescan: true)
         refreshRemote(request)
+        if config.includeRemoteSSH {
+            refreshRemoteSSH(force: false)
+        }
     }
 
     private func scheduleTimer(interval: TimeInterval, generation expected: Int,
@@ -796,7 +790,7 @@ final class HarnessCoordinator {
             case .glmCodingPlan:
                 await self.refreshZCode(.glm, request: request, generation: expected)
             case .antigravityGemini, .antigravityThirdParty:
-                let snapshot = await self.antigravityStore.refreshNativeQuotas()
+                let snapshot = await self.antigravityStore.refreshNativeQuotas(force: request.force)
                 guard self.isCurrent(expected) else { return }
                 self.antigravitySnapshot = snapshot
                 self.render()
@@ -949,13 +943,13 @@ final class HarnessCoordinator {
             zcode?.statsReady = local.statsReady
             zcode?.errors["stats"] = local.errors["stats"]
         }
-        let codexForRender = config.includeRemoteSSH
+        let codexForRender = config.includeRemoteSSH && config.remoteHarnesses.contains(.codex)
             ? codex?.mergingRemoteStats(remoteSSHSnapshot.delta(for: .codex, at: now))
             : codex
-        let claudeForRender = config.includeRemoteSSH
+        let claudeForRender = config.includeRemoteSSH && config.remoteHarnesses.contains(.claude)
             ? claudeSnapshot?.mergingRemoteStats(remoteSSHSnapshot.delta(for: .claude, at: now))
             : claudeSnapshot
-        let antigravityForRender = config.includeRemoteSSH
+        let antigravityForRender = config.includeRemoteSSH && config.remoteHarnesses.contains(.antigravity)
             ? antigravitySnapshot.mergingRemoteStats(remoteSSHSnapshot.delta(for: .antigravity, at: now))
             : antigravitySnapshot
         let pools = SubscriptionPoolSnapshots(codex: codexForRender, zcode: zcode, dsh: dshSnapshot,
@@ -997,7 +991,8 @@ final class HarnessCoordinator {
             showMenuBarQuota: config.showMenuBarQuota, menuBarQuotaMode: config.menuBarQuotaMode,
             language: config.language,
             includeRemoteSSH: config.includeRemoteSSH,
-            remoteHostCount: discoveredRemotes
+            remoteHostCount: discoveredRemotes,
+            enabledHarnesses: config.enabledHarnesses
         ))
     }
 }

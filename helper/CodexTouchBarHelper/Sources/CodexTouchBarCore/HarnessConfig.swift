@@ -11,6 +11,7 @@ public struct HarnessConfig {
     public var language: AppLanguage
     public var includeRemoteSSH: Bool
     public let remoteHosts: [String]
+    public let remoteHarnesses: [HarnessID]
     private var persistedMatchers: [HarnessID: [String]]
     public let enabledHarnesses: [HarnessID]
     public let refreshIntervalSeconds: TimeInterval
@@ -21,12 +22,14 @@ public struct HarnessConfig {
                 customAppMatchers: [HarnessID: [String]] = [:],
                 showMenuBarQuota: Bool = true, menuBarQuotaMode: MenuBarQuotaMode = .remaining,
                 language: AppLanguage = .auto,
-                includeRemoteSSH: Bool = true, remoteHosts: [String] = []) {
+                includeRemoteSSH: Bool = true, remoteHosts: [String] = [],
+                remoteHarnesses: [HarnessID] = [.antigravity, .codex]) {
         self.showMenuBarQuota = showMenuBarQuota
         self.menuBarQuotaMode = menuBarQuotaMode
         self.language = language
         self.includeRemoteSSH = includeRemoteSSH
         self.remoteHosts = remoteHosts
+        self.remoteHarnesses = remoteHarnesses
         self.persistedMatchers = customAppMatchers
         self.enabledHarnesses = enabledHarnesses
         self.refreshIntervalSeconds = refreshIntervalSeconds.isFinite ? min(300, max(10, refreshIntervalSeconds)) : 30
@@ -39,6 +42,7 @@ public struct HarnessConfig {
         let language: AppLanguage?
         let includeRemoteSSH: Bool?
         let remoteHosts: [String]?
+        let remoteHarnesses: [HarnessID]?
         let enabledHarnesses: [HarnessID]?
         let refreshIntervalSeconds: TimeInterval?
         let customAppMatchers: Matchers?
@@ -80,7 +84,8 @@ public struct HarnessConfig {
                     refreshIntervalSeconds: file?.refreshIntervalSeconds ?? 30, customAppMatchers: matchers,
                     showMenuBarQuota: file?.showMenuBarQuota ?? true, menuBarQuotaMode: file?.menuBarQuotaMode ?? .remaining,
                     language: file?.language ?? .auto,
-                    includeRemoteSSH: file?.includeRemoteSSH ?? true, remoteHosts: file?.remoteHosts ?? [])
+                    includeRemoteSSH: file?.includeRemoteSSH ?? true, remoteHosts: file?.remoteHosts ?? [],
+                    remoteHarnesses: file?.remoteHarnesses ?? [.antigravity, .codex])
         config.persistedMatchers = persistedMatchers
         return config
     }
@@ -112,6 +117,9 @@ public struct HarnessConfig {
         file["includeRemoteSSH"] = includeRemoteSSH
         if !remoteHosts.isEmpty || file["remoteHosts"] != nil {
             file["remoteHosts"] = remoteHosts
+        }
+        if remoteHarnesses != [.antigravity, .codex] || file["remoteHarnesses"] != nil {
+            file["remoteHarnesses"] = remoteHarnesses.map(\.rawValue)
         }
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try JSONSerialization.data(withJSONObject: file).write(to: url, options: .atomic)

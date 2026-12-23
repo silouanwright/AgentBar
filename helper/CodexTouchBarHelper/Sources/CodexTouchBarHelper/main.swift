@@ -206,7 +206,7 @@ if arguments.contains("--remote-ssh-once-json") {
         let store = RemoteSSHStatsStore(cacheDirectory: cache)
         let snapshot = arguments.contains("--no-remote")
             ? await store.cachedSnapshot()
-            : await store.refresh(configuredHosts: config.remoteHosts, force: true)
+            : await store.refresh(configuredHosts: config.remoteHosts, harnesses: config.remoteHarnesses, force: true)
         try printDiagnostic(snapshot)
     }
     exit(0)
@@ -217,7 +217,7 @@ if arguments.contains("--claude-once-json") {
     try await withDiagnosticCache(["claude-stats-cache.json", "remote-stats-cache.json"], from: diagnosticsCache) { cache in
         let store = ClaudeUsageStore(cacheDirectory: cache)
         var snapshot = await claudeDiagnostic(store: store, maxPasses: 64)
-        if config.includeRemoteSSH {
+        if config.includeRemoteSSH && config.remoteHarnesses.contains(.claude) {
             let remote = await RemoteSSHStatsStore(cacheDirectory: cache).cachedSnapshot()
             snapshot = snapshot.mergingRemoteStats(remote.delta(for: .claude))
         }
@@ -236,7 +236,7 @@ if arguments.contains("--antigravity-once-json") {
             _ = await store.refreshLocal()
         }
         var snapshot = await store.refreshNativeQuotas()
-        if config.includeRemoteSSH {
+        if config.includeRemoteSSH && config.remoteHarnesses.contains(.antigravity) {
             let remote = await RemoteSSHStatsStore(cacheDirectory: cache).cachedSnapshot()
             snapshot = snapshot.mergingRemoteStats(remote.delta(for: .antigravity))
         }
@@ -248,19 +248,19 @@ if arguments.contains("--antigravity-once-json") {
 if arguments.contains("--harnesses-json") {
     let config = HarnessConfig.load()
     try await withDiagnosticCache(
-        ["token-stats-cache.json", "opencode-stats-cache.json", "claude-stats-cache.json", "antigravity-stats-cache.json"],
+        ["token-stats-cache.json", "opencode-stats-cache.json", "claude-stats-cache.json", "antigravity-stats-cache.json", "remote-stats-cache.json"],
         from: diagnosticsCache
     ) { cache in
         var readOnlyConfiguration = configuration
         readOnlyConfiguration.tokenStatsCacheFile = cache.appendingPathComponent("token-stats-cache.json")
         let codexStore = UsageStore(configuration: readOnlyConfiguration)
-        let codex = cachedCodexUsage(from: codexStore, cacheFile: configuration.cacheFile)
+        var codex = cachedCodexUsage(from: codexStore, cacheFile: configuration.cacheFile)
             ?? codexStore.resolveLocalTokenUsage()
         let zcodeStore = ZCodeUsageStore()
         let zcode = await zcodeStore.cachedSnapshot()
         let dsh = await DSHUsageStore().refreshLocal()
         let opencode = await OpenCodeUsageStore(cacheDirectory: cache).refreshLocal()
-        let claude = await claudeDiagnostic(store: ClaudeUsageStore(cacheDirectory: cache), maxPasses: 64)
+        var claude = await claudeDiagnostic(store: ClaudeUsageStore(cacheDirectory: cache), maxPasses: 64)
         let agyStore = AntigravityUsageStore(cacheDirectory: cache)
         var antigravity = await agyStore.refreshLocal()
         for _ in 1..<64 {
@@ -268,6 +268,18 @@ if arguments.contains("--harnesses-json") {
             antigravity = await agyStore.refreshLocal()
         }
         antigravity = await agyStore.refreshNativeQuotas()
+        if config.includeRemoteSSH {
+            let remote = await RemoteSSHStatsStore(cacheDirectory: cache).cachedSnapshot()
+            if config.remoteHarnesses.contains(.codex) {
+                codex = codex.mergingRemoteStats(remote.delta(for: .codex))
+            }
+            if config.remoteHarnesses.contains(.claude) {
+                claude = claude.mergingRemoteStats(remote.delta(for: .claude))
+            }
+            if config.remoteHarnesses.contains(.antigravity) {
+                antigravity = antigravity.mergingRemoteStats(remote.delta(for: .antigravity))
+            }
+        }
         var zcodeSignal: ActiveModelSignal?
         if AXIsProcessTrusted(), NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "dev.zcode.app" {
             var delivered = false

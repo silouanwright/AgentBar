@@ -136,6 +136,7 @@ public extension ClaudeUsageSnapshot {
 
 public extension UsageSnapshot {
     func mergingRemoteStats(_ delta: RemoteUsageDelta) -> UsageSnapshot {
+        guard tokenUsageSource != "account" else { return self }
         guard delta.yesterdayTokens > 0 || delta.cumulativeTokens > 0 else { return self }
         var copy = self
         if delta.yesterdayTokens > 0 {
@@ -157,7 +158,7 @@ public actor RemoteSSHStatsStore {
         let windows: [Window]?
     }
 
-    public typealias HostFetcher = @Sendable (String) async -> RemoteHostStats?
+    public typealias HostFetcher = @Sendable (String, Set<HarnessID>) async -> RemoteHostStats?
 
     private static let maxOutputBytes = 1024 * 1024
     private static let pollInterval: TimeInterval = 60
@@ -178,7 +179,7 @@ public actor RemoteSSHStatsStore {
     ) {
         self.sshWindowsURL = sshWindowsURL
         self.cacheFile = cacheDirectory.appendingPathComponent("remote-stats-cache.json")
-        self.fetcher = fetcher ?? { host in await Self.fetchViaSSH(host) }
+        self.fetcher = fetcher ?? { host, harnesses in await Self.fetchViaSSH(host, harnesses: harnesses) }
         if let data = try? Data(contentsOf: self.cacheFile),
            let decoded = try? JSONDecoder().decode(RemoteSSHStatsSnapshot.self, from: data) {
             self.snapshot = decoded
@@ -226,9 +227,10 @@ public actor RemoteSSHStatsStore {
         Self.discoverHosts(configured: configured, sshWindowsURL: sshWindowsURL)
     }
 
-    public func refresh(configuredHosts: [String], force: Bool = false) async -> RemoteSSHStatsSnapshot {
+    public func refresh(configuredHosts: [String], harnesses: [HarnessID] = [.antigravity, .codex], force: Bool = false) async -> RemoteSSHStatsSnapshot {
         let hosts = Self.discoverHosts(configured: configuredHosts, sshWindowsURL: sshWindowsURL)
-        guard !hosts.isEmpty else { return snapshot }
+        let harnessSet = Set(harnesses)
+        guard !hosts.isEmpty, !harnessSet.isEmpty else { return snapshot }
         let uptime = ProcessInfo.processInfo.systemUptime
         if !force, let last = lastAttemptUptime, uptime - last < Self.pollInterval {
             return snapshot
@@ -242,7 +244,7 @@ public actor RemoteSSHStatsStore {
         var updated = false
         await withTaskGroup(of: (String, RemoteHostStats?).self) { group in
             for host in hosts {
-                group.addTask { (host, await fetcher(host)) }
+                group.addTask { (host, await fetcher(host, harnessSet)) }
             }
             for await (host, result) in group {
                 guard !Task.isCancelled, let result else { continue }
@@ -260,11 +262,12 @@ public actor RemoteSSHStatsStore {
         return snapshot
     }
 
-    private static func fetchViaSSH(_ host: String) async -> RemoteHostStats? {
+    private static func fetchViaSSH(_ host: String, harnesses: Set<HarnessID>) async -> RemoteHostStats? {
         guard isValidHost(host) else { return nil }
         let sshBinary = "/usr/bin/ssh"
         guard FileManager.default.isExecutableFile(atPath: sshBinary) else { return nil }
 
+        let wantedArg = harnesses.map(\.rawValue).sorted().joined(separator: ",")
         let process = Process()
         let stdinPipe = Pipe()
         let stdoutPipe = Pipe()
@@ -275,7 +278,7 @@ public actor RemoteSSHStatsStore {
             "-o", "ServerAliveInterval=3",
             "-o", "ServerAliveCountMax=1",
             "-o", "LogLevel=ERROR",
-            "--", host, "python3", "-"
+            "--", host, "python3", "-", wantedArg
         ]
         process.standardInput = stdinPipe
         process.standardOutput = stdoutPipe
@@ -499,8 +502,9 @@ def scan_codex(state):
         total += cur.get("total", 0)
         for d, v in cur.get("daily", {}).items(): daily[d] = daily.get(d, 0) + v
     return {"daily": daily, "total": total}
+wanted = set(sys.argv[1].split(",")) if len(sys.argv) > 1 and sys.argv[1] else {"antigravity", "claude", "codex"}
 state = load_state()
-out = {"version": 1, "host": socket.gethostname(), "updatedAt": int(time.time()), "antigravity": scan_antigravity(state), "claude": scan_claude(state), "codex": scan_codex(state)}
+out = {"version": 1, "host": socket.gethostname(), "updatedAt": int(time.time()), "antigravity": scan_antigravity(state) if "antigravity" in wanted else None, "claude": scan_claude(state) if "claude" in wanted else None, "codex": scan_codex(state) if "codex" in wanted else None}
 save_state(state)
 sys.stdout.write(json.dumps(out, separators=(",", ":")) + "\n")
 """#
