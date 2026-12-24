@@ -556,21 +556,19 @@ enum TouchBarPanelRenderer {
                 alignment: .left,
                 lineBreakMode: .byClipping
             )
-            let paceExpectedUsed: Double?
-            if quotaMode == .used {
-                paceExpectedUsed = UsageFormatting.windowDurationSeconds(forLabel: label).flatMap { seconds in
-                    UsageFormatting.quotaPace(usedPercent: usedPercent, resetsAt: resetsAt, windowSeconds: seconds)
-                        .map { UsageFormatting.clamp(100.0 - $0.expectedRemainingPercent) }
+            let paceExpectedFill = UsageFormatting.windowDurationSeconds(forLabel: label).flatMap { seconds in
+                UsageFormatting.quotaPace(usedPercent: usedPercent, resetsAt: resetsAt, windowSeconds: seconds).map { pace in
+                    quotaMode == .used
+                        ? UsageFormatting.clamp(100.0 - pace.expectedRemainingPercent)
+                        : pace.expectedRemainingPercent
                 }
-            } else {
-                paceExpectedUsed = nil
             }
             drawSegmentedBar(
                 x: TouchBarMetrics.barX,
                 y: y + TouchBarMetrics.barVerticalOffset,
                 usedPercent: usedPercent,
                 quotaMode: quotaMode,
-                paceExpectedFill: paceExpectedUsed
+                paceExpectedFill: paceExpectedFill
             )
             let defaultValueText = quotaMode == .used
                 ? UsageFormatting.percentLabel(usedPercent.map { UsageFormatting.clamp($0) })
